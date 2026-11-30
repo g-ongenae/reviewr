@@ -25,6 +25,9 @@ const fakeServer = () => {
     next: [] as Mode[],
     down: false,
     tooLarge: new Set<string>(),
+    invalidNames: new Set<string>(),
+    /** Called as each request reaches the server, before it is applied: another device acts then. */
+    arrives: (_input: Draft | VersionRequest): void => undefined,
     sent: [] as (Draft | VersionRequest)[],
   };
   const head = () => server.revisions.length;
@@ -38,6 +41,7 @@ const fakeServer = () => {
     server.sent.push(input);
     await Promise.resolve();
     inFlight = false;
+    server.arrives(input);
     const mode = server.next.shift() ?? (server.down ? 'down' : 'up');
     if (mode === 'down') {
       throw new Error('unreachable');
@@ -75,6 +79,9 @@ const fakeServer = () => {
       if (server.deleted) {
         return { kind: 'rejected', error: 'gone', permanent: true };
       }
+      if (input.name !== undefined && server.invalidNames.has(input.name)) {
+        return { kind: 'rejected', error: 'invalid name', permanent: false };
+      }
       const body = JSON.stringify([input.draftVersion, input.baseRevision, input.name ?? '']);
       const recorded = server.keys.get(input.idempotencyKey);
       if (recorded !== undefined) {
@@ -103,7 +110,12 @@ const fakeServer = () => {
     server.draft = { content, draftVersion: server.draft.draftVersion + 1 };
   };
 
-  return { server, saveDraft, createVersion, elsewhere };
+  /** Another device saves the draft as a version: the head moves, the draft and its counter do not. */
+  const versionElsewhere = () => {
+    server.revisions.push({ text: server.draft.content, name: undefined });
+  };
+
+  return { server, saveDraft, createVersion, elsewhere, versionElsewhere };
 };
 
 const start = () => {
@@ -260,10 +272,11 @@ describe('createVersionQueue', () => {
   });
 
   it('retries on a head moved elsewhere, with a new key', async () => {
-    const { server, queue, from } = start();
-    server.revisions.push({ text: 'Older', name: undefined });
+    const { server, queue, versionElsewhere } = start();
+    server.draft = { content: 'Mid', draftVersion: 1 };
+    versionElsewhere();
     queue.enqueue('One');
-    const result = await queue.run(from);
+    const result = await queue.run({ draft: { content: 'Mid', draftVersion: 1 }, head: 1 });
 
     expect(result).toEqual({ kind: 'done', confirmed: { draft: { content: 'One', draftVersion: 2 }, head: 3 } });
     expect(server.sent.slice(-2)).toMatchObject([
@@ -372,5 +385,174 @@ describe('createVersionQueue', () => {
 
     expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'One']);
     expect(restored.getSnapshot().waiting).toEqual([]);
+  });
+  it("holds every waiting version when another device wrote a later version's text", async () => {
+    const { server, queue, from, elsewhere } = start();
+    queue.enqueue('A');
+    queue.enqueue('B');
+    server.arrives = (input) => {
+      if ('idempotencyKey' in input && server.draft.content === 'A') {
+        elsewhere('B');
+      }
+    };
+    const result = await queue.run(from);
+
+    expect(result).toEqual({
+      kind: 'conflict',
+      server: { content: 'B', draftVersion: 3 },
+      confirmed: { draft: { content: 'A', draftVersion: 2 }, head: 1 },
+    });
+    expect(server.draft).toEqual({ content: 'B', draftVersion: 3 });
+    expect(server.revisions.map((revision) => revision.text)).toEqual(['Once']);
+    expect(queue.getSnapshot().held.map((version) => version.text)).toEqual(['A', 'B']);
+  });
+
+  it('hands back a counter the server confirmed for the same text, when the next request fails', async () => {
+    const { server, queue, from } = start();
+    queue.enqueue('One');
+    server.arrives = (input) => {
+      if ('idempotencyKey' in input && input.draftVersion === 2) {
+        server.draft = { content: 'One', draftVersion: 3 };
+      }
+    };
+    server.next = ['up', 'up', 'down'];
+    const result = await queue.run(from);
+
+    expect(result).toMatchObject({ kind: 'failed', confirmed: { draft: { content: 'One', draftVersion: 3 } } });
+    expect(queue.getSnapshot().waiting).toHaveLength(1);
+  });
+
+  it('stops after a few moves, keeps the version waiting and hands back the last counter confirmed', async () => {
+    const { server, queue, from } = start();
+    queue.enqueue('One');
+    server.arrives = (input) => {
+      if ('idempotencyKey' in input) {
+        server.draft = { content: 'One', draftVersion: server.draft.draftVersion + 1 };
+      }
+    };
+    const result = await queue.run(from);
+
+    expect(result).toMatchObject({ kind: 'failed', confirmed: { draft: { content: 'One', draftVersion: 6 } } });
+    expect(server.revisions).toHaveLength(1);
+    expect(queue.getSnapshot().waiting).toMatchObject([{ text: 'One' }]);
+  });
+
+  it('replays a version request from a snapshot taken while it was in flight', async () => {
+    const { server, queue, from, saveDraft, createVersion } = start();
+    queue.enqueue('One');
+    let snapshot = queue.getSnapshot();
+    server.arrives = (input) => {
+      if ('idempotencyKey' in input) {
+        snapshot = JSON.parse(JSON.stringify(queue.getSnapshot())) as typeof snapshot;
+      }
+    };
+    // The version is made, its answer lost, and the process dies; the latest text was saved meanwhile.
+    server.next = ['up', 'lost'];
+    await queue.run(from);
+    server.arrives = () => undefined;
+    server.draft = { content: 'Latest', draftVersion: 3 };
+    const restored = createVersionQueue({ saveDraft, createVersion, newKey: () => 'new', initial: snapshot });
+    const result = await restored.run({ draft: { content: 'Latest', draftVersion: 3 }, head: 1 });
+
+    expect(result).toEqual({ kind: 'done', confirmed: { draft: { content: 'Latest', draftVersion: 3 }, head: 2 } });
+    expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'One']);
+    expect(restored.getSnapshot()).toEqual({ waiting: [], held: [] });
+  });
+
+  it('queues the same text again when it is clicked while its version request is pending', async () => {
+    const { server, queue, from } = start();
+    queue.enqueue('One');
+    let clicked = false;
+    server.arrives = (input) => {
+      if ('idempotencyKey' in input && !clicked) {
+        clicked = true;
+        queue.enqueue('One', 'named');
+      }
+    };
+    await queue.run(from);
+
+    expect(queue.getSnapshot().waiting).toEqual([]);
+    expect(server.revisions).toEqual([
+      { text: 'Once', name: undefined },
+      { text: 'One', name: undefined },
+    ]);
+  });
+
+  it('starts one run when a request calls run again synchronously', async () => {
+    const api = fakeServer();
+    let reentered: Promise<unknown> | undefined;
+    let drafts = 0;
+    const from: Confirmed = { draft: { content: 'Once', draftVersion: 1 }, head: 1 };
+    const queue: VersionQueue = createVersionQueue({
+      saveDraft: async (draft) => {
+        drafts++;
+        reentered ??= queue.run(from);
+
+        return api.saveDraft(draft);
+      },
+      createVersion: api.createVersion,
+      newKey: () => 'key',
+    });
+    queue.enqueue('One');
+    const result = await queue.run(from);
+
+    expect(await reentered).toBe(result);
+    expect(drafts).toBe(1);
+    expect(result.kind).toBe('done');
+  });
+
+  it('ends as failed when a request throws synchronously', async () => {
+    const queue = createVersionQueue({
+      saveDraft: () => {
+        throw new Error('boom');
+      },
+      createVersion: async () => ({ kind: 'failed', error: 'never' }),
+      newKey: () => 'key',
+    });
+    queue.enqueue('One');
+    const result = await queue.run({ draft: { content: 'Once', draftVersion: 1 }, head: 1 });
+
+    expect(result.kind).toBe('failed');
+    expect(queue.getSnapshot().waiting).toHaveLength(1);
+  });
+
+  it('holds a version whose request is refused for good, and creates the next one', async () => {
+    const { server, queue, from } = start();
+    server.invalidNames.add('bad');
+    queue.enqueue('One', 'bad');
+    queue.enqueue('Two');
+    const result = await queue.run(from);
+
+    expect(result.kind).toBe('done');
+    expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'Two']);
+    expect(queue.getSnapshot().held).toMatchObject([{ text: 'One', name: 'bad', reason: 'refused' }]);
+  });
+
+  it('holds every waiting version when the document is deleted between the draft and the version', async () => {
+    const { server, queue, from } = start();
+    queue.enqueue('One');
+    queue.enqueue('Two');
+    server.arrives = (input) => {
+      server.deleted ||= 'idempotencyKey' in input;
+    };
+    const result = await queue.run(from);
+
+    expect(result).toMatchObject({ kind: 'deleted', confirmed: { draft: { content: 'One', draftVersion: 2 } } });
+    expect(queue.getSnapshot().held.map((version) => version.reason)).toEqual(['deleted', 'deleted']);
+  });
+
+  it('takes a draft save answered with another text for a conflict', async () => {
+    const { server, from, createVersion } = start();
+    const other = createVersionQueue({
+      saveDraft: async () => ({ kind: 'saved', draftVersion: 2, content: 'Theirs' }),
+      createVersion,
+      newKey: () => 'key',
+    });
+    other.enqueue('One');
+    const result = await other.run(from);
+
+    expect(result).toMatchObject({ kind: 'conflict', server: { content: 'Theirs', draftVersion: 2 } });
+    expect(server.sent).toEqual([]);
+    expect(other.getSnapshot().held).toMatchObject([{ text: 'One', reason: 'conflict' }]);
   });
 });

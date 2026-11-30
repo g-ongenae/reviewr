@@ -113,13 +113,25 @@ type Moved = Extract<VersionResult, { kind: 'stale' | 'conflict' }>;
 /** Retries of one version within a run, when the draft's counter or the head moved under a text of this device. */
 const maxMoves: number = 3;
 
+/** Calls a request: a rejection or a synchronous throw is a failure. */
+const attempt = async <T>(call: () => Promise<T>): Promise<T | { kind: 'failed'; error: unknown }> => {
+  try {
+    const answer: T = await call();
+
+    return answer;
+  } catch (error) {
+    return { kind: 'failed', error };
+  }
+};
+
 /** A blank name is no name. */
 const nameOf = (name: string | undefined): string | undefined => (name?.trim() === '' ? undefined : name);
 
 /**
- * What to send next after the version request was refused on a moved head (`stale`) or on a moved draft that holds a
- * text of this device: the same request on the new head or counter, or (another text) the version's text saved again
- * as the draft on the server's counter. `key` is the new key.
+ * What to send next after the version request was refused on a moved head (`stale`) or on a moved draft that may be
+ * written over: the same request on the new head, or on the new counter when the draft still holds the version's text;
+ * otherwise (the text the run started from) the version's text saved again as the draft on the server's counter.
+ * `key` is the new key.
  */
 const retryOf = (result: Moved, text: string, request: VersionRequest, key: string): VersionRequest | number => {
   if (result.kind === 'stale') {
@@ -138,8 +150,8 @@ const retryOf = (result: Moved, text: string, request: VersionRequest, key: stri
  *
  * For each waiting version, in order: its text is saved as the draft, then that draft is made a version, with the
  * version's key. A version request whose answer was lost is sent again as it was, key included, so the server answers
- * the revision it made, if any. Another device's text in the draft holds every waiting version: no queued text is ever
- * written over it.
+ * the revision it made, if any. A draft holding any other text than the version's or the one the run started from holds
+ * every waiting version: no queued text is ever written over it.
  */
 export const createVersionQueue = (options: VersionQueueOptions): VersionQueue => {
   let state: VersionQueueState = options.initial ?? { waiting: [], held: [] };
@@ -178,9 +190,11 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
     let confirmed: Confirmed = from;
     /** The run ends on `outcome`. */
     const end = (outcome: RunOutcome): RunResult => ({ ...outcome, confirmed });
-    /** A draft of this device: the text the run started from, or a text still to save as a version. */
-    const ours = (server: Draft): boolean =>
-      server.content === from.draft.content || state.waiting.some((version) => version.text === server.content);
+    /**
+     * A draft that may be written over: the text the run started from, which the caller vouches for. A later version's
+     * text says what this device wants to save, not who wrote the server's draft.
+     */
+    const ours = (server: Draft): boolean => server.content === from.draft.content;
     /**
      * Where a step that did not succeed leaves the run: ended (a failure, a deleted document, another device's draft,
      * which holds every waiting version), `held` (a refused text: the next version goes on) or undefined (a draft or a
@@ -215,9 +229,13 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
       let moves: number = 0;
       while (true) {
         if (request === undefined) {
-          const saved = await options
-            .saveDraft({ content: version.text, draftVersion })
-            .catch((error: unknown) => ({ kind: 'failed', error }) as const);
+          const draft: Draft = { content: version.text, draftVersion };
+          const answer = await attempt(async () => options.saveDraft(draft));
+          // A draft save answered with another text than the one sent is another device's draft.
+          const saved: SaveResult =
+            answer.kind === 'saved' && answer.content !== undefined && answer.content !== version.text
+              ? { kind: 'conflict', server: { content: answer.content, draftVersion: answer.draftVersion } }
+              : answer;
           if (saved.kind !== 'saved') {
             const stop: RunResult | 'held' | undefined = stopOn(version, saved);
             if (stop === 'held') {
@@ -226,11 +244,14 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
             if (stop !== undefined) {
               return stop;
             }
+            // A draft-save conflict holds the text the run started from: the version's text is saved over it.
+            if (saved.kind === 'conflict') {
+              draftVersion = saved.server.draftVersion;
+              confirmed = { ...confirmed, draft: saved.server };
+            }
             if (++moves > maxMoves) {
               return end(tooManyMoves);
             }
-            // A draft-save conflict holds another text of this device: the version's text is saved over it.
-            draftVersion = saved.kind === 'conflict' ? saved.server.draftVersion : draftVersion;
             continue;
           }
           draftVersion = saved.draftVersion;
@@ -238,9 +259,10 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
           request = { name: version.name, draftVersion, baseRevision: confirmed.head, idempotencyKey: version.key };
         }
 
-        const result = await options
-          .createVersion(request)
-          .catch((error: unknown) => ({ kind: 'failed', error }) as const);
+        // Kept before it leaves, so that a snapshot taken at any moment sends it again as it was.
+        const sent: VersionRequest = request;
+        update(version.id, { sent });
+        const result = await attempt(async () => options.createVersion(sent));
         if (result.kind === 'created') {
           // The draft of the request: after a lost answer, the server's draft may be another device's by now.
           const draft: Draft = { content: version.text, draftVersion: request.draftVersion };
@@ -252,9 +274,6 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
           set({ ...state, waiting: state.waiting.filter((waiting) => waiting.id !== created) });
           break;
         }
-        if (result.kind === 'failed') {
-          update(version.id, { sent: request });
-        }
         const stop: RunResult | 'held' | undefined = stopOn(version, result);
         if (stop === 'held') {
           break;
@@ -264,15 +283,18 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
         }
         // `stopOn` ended every failure and refusal: only a moved draft or head of this device is left.
         const moved: Moved = result as Moved;
+        // What the server reported is recorded first, so that the caller goes on from it whatever comes next.
+        if (moved.kind === 'stale') {
+          confirmed = { ...confirmed, head: moved.head };
+        } else {
+          confirmed = { ...confirmed, draft: moved.server };
+        }
         // A refusal records nothing: whatever is sent next is another request, with a new key.
         const key: string = options.newKey();
         update(version.id, { key, sent: undefined });
         version = { ...version, key };
         if (++moves > maxMoves) {
           return end(tooManyMoves);
-        }
-        if (moved.kind === 'stale') {
-          confirmed = { ...confirmed, head: moved.head };
         }
         const next: VersionRequest | number = retryOf(moved, version.text, request, key);
         if (typeof next === 'number') {
@@ -304,10 +326,13 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
 
   /** Runs the queue, or answers the run in progress. */
   const run = async (from: Confirmed): Promise<RunResult> => {
-    running ??= runQueue(from).finally(() => {
-      running = undefined;
-      active = undefined;
-    });
+    // Started on the next microtask: a request that calls `run` again synchronously finds this run in progress.
+    running ??= Promise.resolve(from)
+      .then(runQueue)
+      .finally(() => {
+        running = undefined;
+        active = undefined;
+      });
 
     return running;
   };
