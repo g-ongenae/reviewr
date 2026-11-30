@@ -99,6 +99,11 @@ export interface Drafts {
   saveVersion(id: string, revision: number, name?: string): Promise<Document | undefined>;
   /** In a draft conflict: keeps the other device's text as a version, then saves the local text. */
   keepMine(id: string): Promise<void>;
+  /**
+   * In a draft conflict: keeps the local text and the other device's text as versions, then saves `text`, their merge.
+   * A merge that stops keeps `text` as the session's `result`, for the writer to retry or discard.
+   */
+  merge(id: string, text: string): Promise<void>;
   /** Whether "restore" may replace the text on screen now: not while a conflict or a deletion holds it. */
   canRestore(id: string): boolean;
   /**
@@ -134,8 +139,9 @@ export interface HiddenText {
 
 /**
  * The texts of an entry that the editor does not show otherwise: the other device's text of a conflict, and every text
- * the session was given and has not kept, but the one in the text field. The mobile editor has no merge view, so none
- * of them is on screen, nor is the result of a stopped "Keep mine". None while "Keep mine" runs.
+ * the session was given and has not kept, but the one in the text field. None of them is in the text field, and the
+ * merge screen is not open when they are listed. The result of a stopped merge is shown on its own (`pendingMerge`).
+ * None while a confirmation runs.
  */
 export const heldTexts = ({ session, autosave }: Pick<Entry, 'session' | 'autosave'>): HiddenText[] => {
   const { running, texts } = session.getSnapshot();
@@ -376,6 +382,11 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
       const { autosave, session } = entryOf(id);
       const state = autosave.getSnapshot();
       if (state.status === 'conflict') await session.confirm(state.content);
+    },
+
+    async merge(id, text) {
+      const { autosave, session } = entryOf(id);
+      if (autosave.getSnapshot().status === 'conflict') await session.confirm(text);
     },
 
     canRestore,

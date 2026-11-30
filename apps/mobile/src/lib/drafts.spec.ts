@@ -4,6 +4,7 @@ import { isServerUnreachable, NetworkError } from '@reviewr/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrafts, heldTexts, shownDocument } from './drafts';
 import { FakeApi } from './fakeApi';
+import { pendingMerge } from './mergeScreen';
 
 const debounceMs = 1000;
 
@@ -307,6 +308,78 @@ describe('createDrafts', () => {
       expect(entry.session.getSnapshot().stop).toEqual({ reason: 'moved' });
       expect(state()).toMatchObject({ status: 'conflict', content: 'mine' });
       expect(server.overwritten.filter((item) => !item.kept)).toEqual([]);
+    });
+  });
+
+  describe('merge', () => {
+    it('saves the merged text, after keeping both texts it replaces as versions', async () => {
+      const context = setup();
+      const { server, drafts, state } = context;
+      await conflict(context, 'theirs', 'mine');
+      await drafts.merge('doc', 'merged');
+      await wait();
+      expect(server.revisions.map((revision) => revision.content)).toEqual(['base', 'theirs', 'mine']);
+      expect(server.revisions.map((revision) => revision.name)).toEqual([
+        undefined,
+        expect.stringMatching(/^Other device/),
+        expect.stringMatching(/^This device/),
+      ]);
+      expect(server.overwritten.filter((item) => !item.kept)).toEqual([]);
+      expect(state()).toMatchObject({ status: 'saved', content: 'merged' });
+      expect(server.draft.content).toBe('merged');
+    });
+
+    it('keeps the phone’s text and the merged text when the merge stops, and can be retried', async () => {
+      const context = setup();
+      const { server, drafts, entry, state } = context;
+      await conflict(context, 'theirs', 'mine');
+      server.failing = new NetworkError(new TypeError('offline'));
+      await drafts.merge('doc', 'merged');
+      expect(entry.session.getSnapshot()).toMatchObject({ stop: { reason: 'failed' }, result: 'merged' });
+      expect(pendingMerge(entry.session.getSnapshot(), state())).toBe('merged');
+      expect(state()).toMatchObject({ status: 'conflict', content: 'mine', server: { content: 'theirs' } });
+      expect(server.draft.content).toBe('theirs');
+
+      server.failing = undefined;
+      await drafts.merge('doc', 'merged');
+      await wait();
+      expect(state()).toMatchObject({ status: 'saved', content: 'merged' });
+      expect(server.revisions.map((revision) => revision.content)).toEqual(expect.arrayContaining(['theirs', 'mine']));
+      expect(pendingMerge(entry.session.getSnapshot(), state())).toBeUndefined();
+    });
+
+    it('stops when the other device writes again during the merge, keeping every text', async () => {
+      const context = setup();
+      const { server, drafts, entry, state } = context;
+      await conflict(context, 'theirs', 'mine');
+      server.paused = true;
+      const merging = drafts.merge('doc', 'merged');
+      server.otherDevice('theirs, again');
+      server.paused = false;
+      server.release();
+      await merging;
+      expect(entry.session.getSnapshot()).toMatchObject({ stop: { reason: 'moved' }, result: 'merged' });
+      // The merge screen is computed again on the new text; the merged text waits to be retried or discarded.
+      expect(state()).toMatchObject({ status: 'conflict', content: 'mine', server: { content: 'theirs, again' } });
+      expect(pendingMerge(entry.session.getSnapshot(), state())).toBe('merged');
+      expect(server.overwritten.filter((item) => !item.kept)).toEqual([]);
+      expect(server.draft.content).toBe('theirs, again');
+
+      entry.session.dismissResult();
+      expect(pendingMerge(entry.session.getSnapshot(), state())).toBeUndefined();
+      await drafts.merge('doc', 'merged again');
+      await wait();
+      expect(state()).toMatchObject({ status: 'saved', content: 'merged again' });
+      expect(server.revisions.map((revision) => revision.content)).toEqual(
+        expect.arrayContaining(['theirs', 'theirs, again', 'mine']),
+      );
+    });
+
+    it('does nothing outside a conflict', async () => {
+      const { server, drafts, state } = setup();
+      await drafts.merge('doc', 'merged');
+      expect(server.log).toEqual([]);
+      expect(state().content).toBe('base');
     });
   });
 
