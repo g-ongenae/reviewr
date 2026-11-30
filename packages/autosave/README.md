@@ -68,10 +68,12 @@ What it guarantees:
 - an unreachable server or a 5xx leaves the version, and the ones after it, waiting. A version request whose answer was
   lost is sent again exactly as it was (same key, same body), so the server answers the revision it made, if any; a
   draft save whose answer was lost is sent again on the same counter, which the server answers as saved;
-- no queued text is written over another device's draft: a draft holding a text that is neither a waiting version's nor
-  the one the run started from holds every waiting version (`conflict`). A draft whose counter alone moved, still
-  holding the version's text, is no conflict: the request is sent again on the server's counter, with a new key. So is a
-  head moved elsewhere. Versions already created stay;
+- no queued text is written over another device's draft: only the text the run started from (the caller vouches for it)
+  is written over. A draft holding any other text, a later waiting version's included, holds every waiting version
+  (`conflict`). A draft whose counter alone moved, still holding the version's text, is no conflict: the request is sent
+  again on the server's counter, with a new key. So is a head moved elsewhere. Versions already created stay;
+- a version request is kept on its version before it leaves, so a snapshot taken at any moment sends it again as it was.
+  A run hands back every counter and head the server reported, also when it then fails;
 - a version refused for good is held (`refused`) and the next one goes on; a deleted document holds every waiting
   version (`deleted`). A held version keeps its text and name until `discard`;
 - the same text queued twice in a row is one version, as long as its requests have not left: the last name given wins,
