@@ -97,13 +97,19 @@ export interface MergeFooter {
  * Confirm is offered only when every conflict is resolved, every orphaned hand edit was looked at, nothing is being
  * saved, and no merged text that stopped earlier waits to be retried or discarded (a new confirmation would replace it).
  */
-export const mergeFooter = (state: Reconciliation, { busy, pending }: { busy: boolean; pending: boolean }): MergeFooter => {
+export const mergeFooter = (
+  state: Reconciliation,
+  { busy, pending }: { busy: boolean; pending: boolean },
+): MergeFooter => {
   if (busy) return { status: 'Saving the merged text…' };
   if (pending) return { status: 'Retry or discard your merged text first.' };
   const text = resolvedText(state);
   if (text !== undefined) {
     return {
-      status: state.conflicts.length === 0 ? 'No overlapping changes: check the text, then confirm.' : 'Everything is resolved.',
+      status:
+        state.conflicts.length === 0
+          ? 'No overlapping changes: check the text, then confirm.'
+          : 'Everything is resolved.',
       text,
     };
   }
