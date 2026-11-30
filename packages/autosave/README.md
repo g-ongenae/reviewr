@@ -40,6 +40,47 @@ autosave.dispose(); // cancels timers, ignores the answer in flight, settles pen
 The package declares no DOM or Node types (`lib: ES2023`): the only host functions it uses are `setTimeout` and
 `clearTimeout`, declared for its own compilation in `src/timers.d.ts`.
 
+## The queue of versions
+
+`createVersionQueue` (in `src/versionQueue.ts`) keeps the "Save version" clicks made while the server cannot be reached,
+and creates them in order once it can. Nothing uses it yet: the editors will, in a later pull request.
+
+```ts
+import { createVersionQueue } from '@reviewr/autosave';
+
+const queue = createVersionQueue({
+  saveDraft, // PUT /documents/:id/draft, answered as the machine's `save` is
+  createVersion, // POST /documents/:id/revisions: 'created' | 'conflict' | 'stale' | 'failed' | 'rejected'
+  newKey: () => crypto.randomUUID(),
+});
+
+queue.enqueue(textOnScreen, name); // at the click
+const result = await queue.run({ draft, head }); // from what the server last confirmed
+// result.kind: 'done' | 'failed' | 'conflict' | 'deleted'; result.confirmed: the draft and head to go on from
+queue.getSnapshot(); // { waiting, held }, plain data
+queue.discard(heldVersion.id);
+```
+
+What it guarantees:
+
+- each version holds the text and name given at the click, takes its idempotency key then, and is created in the order
+  of the clicks: its text is saved as the draft, then that draft is made a version. One request is in flight at a time;
+- an unreachable server or a 5xx leaves the version, and the ones after it, waiting. A version request whose answer was
+  lost is sent again exactly as it was (same key, same body), so the server answers the revision it made, if any; a
+  draft save whose answer was lost is sent again on the same counter, which the server answers as saved;
+- no queued text is written over another device's draft: a draft holding a text that is neither a waiting version's nor
+  the one the run started from holds every waiting version (`conflict`). A draft whose counter alone moved, still
+  holding the version's text, is no conflict: the request is sent again on the server's counter, with a new key. So is a
+  head moved elsewhere. Versions already created stay;
+- a version refused for good is held (`refused`) and the next one goes on; a deleted document holds every waiting
+  version (`deleted`). A held version keeps its text and name until `discard`;
+- the same text queued twice in a row is one version, as long as its requests have not left: the last name given wins,
+  a blank name keeps the earlier one. A text that already is the head creates nothing, and its name is ignored.
+
+What the caller must do: pass the draft and head it last confirmed to `run`, save no draft while a run is in flight, then
+save the latest text as the draft from `result.confirmed`. The queue only lives in memory for now, and it retries
+nothing by itself: the caller runs it again when the server is back.
+
 ## Tests on Hermes
 
 The phone runs the machine on Hermes. `pnpm --filter @reviewr/autosave test:hermes` runs the **same cases** as Vitest on
