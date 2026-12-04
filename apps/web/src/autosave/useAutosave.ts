@@ -6,7 +6,18 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { api, isNotFound, queryKeys, reachability } from '../api';
 import { readDocument, seeDraft, writeDocument } from '../documentCache';
 import { hasUnsavedChanges } from '../unsavedChanges';
-import { createAutosave, type Autosave, type AutosaveState, type Draft, type SaveResult } from './autosave';
+import {
+  createAutosave,
+  createVersionQueue,
+  type Autosave,
+  type AutosaveState,
+  type Draft,
+  type SaveResult,
+  type VersionQueue,
+  type VersionQueueState,
+  type VersionRequest,
+  type VersionResult,
+} from './autosave';
 import {
   adoptLeftTexts,
   dropLeftText,
@@ -141,6 +152,11 @@ const cacheSavedDraft = (queryClient: QueryClient, id: string, draft: DocumentDr
 
 interface Entry {
   autosave: Autosave;
+  /**
+   * The versions saved while the server could not be reached, which the machine runs as its own write (see
+   * `queueVersion`). In memory only for now: the entry is kept while it holds a version, waiting or held.
+   */
+  versions: VersionQueue;
   /** Editors showing this machine. */
   users: number;
   /** Whether the writer edited the text in this tab. */
@@ -190,9 +206,16 @@ interface HeldText extends KeptText {
 const orphaned = (entry: Entry): boolean =>
   entry.edited && entry.deleted && entry.autosave.getSnapshot().content.trim() !== '';
 
+/** Whether the queue holds a version, waiting or held: its text may be nowhere else, so the entry is kept. */
+const holdsVersions = (entry: Entry): boolean => {
+  const { waiting, held } = entry.versions.getSnapshot();
+  return waiting.length > 0 || held.length > 0;
+};
+
 /**
- * The machines of the open documents, one per document. A machine outlives its editor until its text is saved, so
- * leaving a document never drops what was typed. One registry per query client, so each test starts empty.
+ * The machines of the open documents, one per document. A machine outlives its editor until its text is saved and its
+ * queue holds no version, so leaving a document never drops what was typed. One registry per query client, so each
+ * test starts empty.
  */
 const registries = new WeakMap<QueryClient, Map<string, Entry>>();
 
@@ -245,16 +268,24 @@ const registryOf = (queryClient: QueryClient): Map<string, Entry> => {
  */
 
 /**
- * The machine of a document, created on first use. For a document that does not exist on the server yet (`create`),
- * the first save creates it: a blank text creates nothing, and the first text sent is the creation's body for good,
- * sent again as it is until it is answered (the server refuses the same id with another body). The answer tells the
- * machine which text the server holds, and the machine sends the text typed since as a draft. `sent` is the text of a
- * creation that may have been sent already (a page restored from the local buffer): the body is then that one.
+ * The machine of a document, created on first use, with its queue of versions on the head revision `head`. For a
+ * document that does not exist on the server yet (`create`), the first save creates it: a blank text creates nothing,
+ * and the first text sent is the creation's body for good, sent again as it is until it is answered (the server refuses
+ * the same id with another body). The answer tells the machine which text the server holds, and the machine sends the
+ * text typed since as a draft. `sent` is the text of a creation that may have been sent already (a page restored from
+ * the local buffer): the body is then that one.
  *
  * Such a page is kept in the local buffer with its creation's text, written before the creation is first sent: a
  * restore after a crash sends the very same creation again (see `restorePage`).
  */
-const entryFor = (queryClient: QueryClient, id: string, draft: Draft, create = false, sent?: string): Entry => {
+const entryFor = (
+  queryClient: QueryClient,
+  id: string,
+  draft: Draft,
+  head: number,
+  create = false,
+  sent?: string,
+): Entry => {
   const registry = registryOf(queryClient);
   const existing = registry.get(id);
   if (existing !== undefined) return existing;
@@ -325,20 +356,50 @@ const entryFor = (queryClient: QueryClient, id: string, draft: Draft, create = f
     notifyPages(queryClient);
     return { kind: 'rejected', error, permanent: true };
   };
+  /** A draft save of a document that exists. */
+  const saveDraft = async (draft: Draft): Promise<SaveResult> => {
+    try {
+      const saved = await api.saveDraft(id, draft);
+      reachability.reportSuccess();
+      cacheSavedDraft(queryClient, id, saved);
+      return { kind: 'saved', draftVersion: saved.draftVersion };
+    } catch (error) {
+      reachability.reportError(error);
+      return toSaveResult(error);
+    }
+  };
+  /** A version request of the queue; the version created goes in the cache as the editor's own "Save version" does. */
+  const createVersion = async ({ baseRevision, ...request }: VersionRequest): Promise<VersionResult> => {
+    try {
+      const saved = await api.createRevision(id, {
+        ...request,
+        baseRevision: baseRevision === 0 ? null : baseRevision,
+      });
+      reachability.reportSuccess();
+      cacheDocument(queryClient, saved);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.documents, exact: true });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.revisions(id) });
+      return {
+        kind: 'created',
+        revision: saved.savedRevision ?? undefined,
+        head: saved.revision,
+        draft: draftOf(saved),
+      };
+    } catch (error) {
+      reachability.reportError(error);
+      const conflict = conflictOf(error);
+      if (conflict?.code === 'stale_revision') return { kind: 'stale', head: conflict.revision };
+      // A moved draft (`conflict`), a refusal (`rejected`, for good when the document is gone) or a failure.
+      const result = toSaveResult(error);
+      return result.kind === 'saved' ? { kind: 'failed', error } : result;
+    }
+  };
+  // The queue's draft saves are never a creation: no version is queued before the document exists (`queueVersion`).
+  const versions = createVersionQueue({ saveDraft, createVersion, newKey: newDocumentId });
   const machine = createAutosave({
     base: draft,
-    save: async (draft) => {
-      if (creating) return createDocument(draft);
-      try {
-        const saved = await api.saveDraft(id, draft);
-        reachability.reportSuccess();
-        cacheSavedDraft(queryClient, id, saved);
-        return { kind: 'saved', draftVersion: saved.draftVersion };
-      } catch (error) {
-        reachability.reportError(error);
-        return toSaveResult(error);
-      }
-    },
+    save: (draft) => (creating ? createDocument(draft) : saveDraft(draft)),
+    versions: { queue: versions, head },
   });
   const entry: Entry = {
     // Every edit goes through here: the entry remembers that the writer typed in this document.
@@ -349,6 +410,7 @@ const entryFor = (queryClient: QueryClient, id: string, draft: Draft, create = f
         machine.edit(content);
       },
     },
+    versions,
     users: 0,
     edited: false,
     deleted: false,
@@ -445,12 +507,15 @@ const restore = async (queryClient: QueryClient, id: string, left: readonly Left
   }));
   const registry = registryOf(queryClient);
   let server: Draft | undefined;
+  /** The head revision read with the server's draft; none for a document deleted meanwhile. */
+  let head = 0;
   if (registry.get(id) === undefined) {
     try {
       const document = await readDocument(queryClient, id);
       reachability.reportSuccess();
       cacheDocument(queryClient, document, true);
       server = draftOf(document);
+      head = document.revision;
     } catch (error) {
       // Not reported to `reachability`: its return triggers this restore again, which would loop while only this
       // read fails. The server's return, seen by other requests, or the open document's timer brings it back.
@@ -481,7 +546,7 @@ const restore = async (queryClient: QueryClient, id: string, left: readonly Left
   if (entry === undefined) {
     // Without a text to send, the machine starts on the server's draft (or nothing): never on a base read from the
     // disk, which would make a held text look confirmed.
-    entry = entryFor(queryClient, id, origin?.base ?? server ?? { content: '', draftVersion: 0 });
+    entry = entryFor(queryClient, id, origin?.base ?? server ?? { content: '', draftVersion: 0 }, head);
     if (origin !== undefined) {
       entry.autosave.edit(origin.content);
       const restored = entry;
@@ -532,7 +597,7 @@ const restorePage = (queryClient: QueryClient, id: string, pages: readonly LeftT
   let entry = registryOf(queryClient).get(id);
   const origin = entry === undefined ? newest : undefined;
   if (entry === undefined) {
-    entry = entryFor(queryClient, id, blank, true, sent);
+    entry = entryFor(queryClient, id, blank, 0, true, sent);
     const restored = entry;
     const page: BufferPage = { creation: sent };
     if (newest.page?.title !== undefined) {
@@ -759,7 +824,8 @@ export const useWaitingTexts = (id: string): readonly string[] => {
 
 /**
  * For tests: what a crash leaves of a page. Its machines stop without saving and nothing more is restored; the buffer
- * is left as it is.
+ * is left as it is. The queued versions go with the page, as they would in a crash: they are in memory only for now,
+ * which is why closing the page warns while one is waiting or held.
  */
 export const abandonAutosave = (queryClient: QueryClient) => {
   abandoned.add(queryClient);
@@ -771,7 +837,7 @@ export const abandonAutosave = (queryClient: QueryClient) => {
 
 /**
  * The machine of a document, if this tab has one: an editor shows it, it still holds text the server does not have,
- * or it holds text the writer edited in a document deleted since.
+ * it holds text the writer edited in a document deleted since, or its queue holds a version.
  */
 export const entryOf = (queryClient: QueryClient, id: string): Readonly<Entry> | undefined =>
   registryOf(queryClient).get(id);
@@ -784,10 +850,15 @@ const keepPendingTitle = (queryClient: QueryClient, id: string, title: string) =
   entry.mirror();
 };
 
-/** Drops a document's machine without saving, for a document that no longer exists; the writer discards its texts. */
+/**
+ * Drops a document's machine without saving, for a document that no longer exists; the writer discards its texts. Not
+ * while its queue holds a version, waiting or held: the writer has not seen those, and each leaves only by its own
+ * discard (`discardVersion`), so nothing is dropped and reopening the document finds the entry.
+ */
 export const discardAutosave = (queryClient: QueryClient, id: string) => {
   const registry = registryOf(queryClient);
   const entry = registry.get(id);
+  if (entry !== undefined && holdsVersions(entry)) return;
   entry?.autosave.dispose();
   registry.delete(id);
   if (entry?.listed === true) notifyPages(queryClient);
@@ -877,7 +948,9 @@ const release = (queryClient: QueryClient, id: string, entry: Entry) => {
 
 /**
  * No editor shows the machine: it saves now, and is dropped once its text is saved. It stays after a conflict or a
- * rejection, for a text of a deleted document, and while it has copies, so reopening the document shows them again.
+ * rejection, for a text of a deleted document, while it has copies, and while its queue holds a version (the machine is
+ * never `saved` while one waits, but a held one can stay behind a saved draft), so reopening the document shows them
+ * again.
  */
 const saveInBackground = (queryClient: QueryClient, id: string, entry: Entry) => {
   if (entry.users > 0) return;
@@ -890,7 +963,9 @@ const saveInBackground = (queryClient: QueryClient, id: string, entry: Entry) =>
       status === 'conflict' ||
       status === 'rejected' ||
       orphaned(entry) ||
-      copiesOf(entry).length > 0
+      copiesOf(entry).length > 0 ||
+      // Never `saved` while a version waits; a held one stays until the writer discards it.
+      (status === 'saved' && holdsVersions(entry))
     ) {
       unsubscribe();
     } else if (status === 'saved') {
@@ -901,6 +976,44 @@ const saveInBackground = (queryClient: QueryClient, id: string, entry: Entry) =>
   };
   const unsubscribe = autosave.subscribe(check);
   check();
+};
+
+const noVersions: VersionQueueState = { waiting: [], held: [] };
+
+/**
+ * Queues a version of `text`, as on screen at the click, with its optional name: the document's machine sends it once
+ * the server answers. Answers `false`, queuing nothing, when this tab has no machine for the document or its document
+ * does not exist yet (its first save is its creation; the queue is for documents that exist).
+ */
+export const queueVersion = (queryClient: QueryClient, id: string, text: string, name?: string): boolean => {
+  const entry = registryOf(queryClient).get(id);
+  if (entry === undefined || entry.uncreated()) return false;
+  entry.versions.enqueue(text, name);
+  return true;
+};
+
+/**
+ * The writer discards a held version. The only way one leaves: once none is left, a machine no editor shows and whose
+ * text is saved is dropped, as after any background save.
+ */
+export const discardVersion = (queryClient: QueryClient, id: string, versionId: string) => {
+  const entry = registryOf(queryClient).get(id);
+  if (entry === undefined) return;
+  entry.versions.discard(versionId);
+  if (entry.users === 0) saveInBackground(queryClient, id, entry);
+};
+
+/**
+ * The versions of a document waiting for the server, and those held (refused, another device's draft, document gone),
+ * each with its text and name until the writer discards it. Also for a document whose editor was left.
+ */
+export const useQueuedVersions = (id: string): VersionQueueState => {
+  const queryClient = useQueryClient();
+  const versions = registryOf(queryClient).get(id)?.versions;
+  return useSyncExternalStore(
+    useCallback((listener: () => void) => versions?.subscribe(listener) ?? (() => {}), [versions]),
+    () => versions?.getSnapshot() ?? noVersions,
+  );
 };
 
 export interface UseAutosave {
@@ -921,7 +1034,7 @@ export interface UseAutosave {
  */
 export const useAutosave = (document: Document, create = false): UseAutosave => {
   const queryClient = useQueryClient();
-  const [entry] = useState(() => entryFor(queryClient, document.id, draftOf(document), create));
+  const [entry] = useState(() => entryFor(queryClient, document.id, draftOf(document), document.revision, create));
   const { autosave } = entry;
   const subscribe = useCallback((listener: () => void) => autosave.subscribe(listener), [autosave]);
   const getSnapshot = useCallback(() => autosave.getSnapshot(), [autosave]);
@@ -978,7 +1091,12 @@ export const useAutosaveGuard = () => {
         // Texts other tabs left that the server does not hold yet: held copies, and restores waiting for the server.
         waitingOf(queryClient).size > 0 ||
         entries().some(
-          (entry) => entry.autosave.getSnapshot().status !== 'saved' || orphaned(entry) || entry.held.length > 0,
+          (entry) =>
+            entry.autosave.getSnapshot().status !== 'saved' ||
+            orphaned(entry) ||
+            entry.held.length > 0 ||
+            // The queue is in memory only: a version waiting or held is lost with the page.
+            holdsVersions(entry),
         )
       ) {
         event.preventDefault();
