@@ -26,6 +26,7 @@ const autosave = createAutosave({
   debounceMs: 1000, // optional
   retryDelayMs: (attempt) => 1000 * 2 ** (attempt - 1), // optional, capped at 30 s by default
   timers: { setTimeout, clearTimeout }, // optional, defaults to the global ones
+  versions: { queue, head }, // optional: a version queue (below) and the head revision the editor was opened on
 });
 
 autosave.edit(text); // records the latest text and schedules a save
@@ -43,7 +44,7 @@ The package declares no DOM or Node types (`lib: ES2023`): the only host functio
 ## The queue of versions
 
 `createVersionQueue` (in `src/versionQueue.ts`) keeps the "Save version" clicks made while the server cannot be reached,
-and creates them in order once it can. Nothing uses it yet: the editors will, in a later pull request.
+and creates them in order once it can. The machine runs it when given one (below); no app does yet.
 
 ```ts
 import { createVersionQueue } from '@reviewr/autosave';
@@ -59,6 +60,7 @@ const result = await queue.run({ draft, head }); // from what the server last co
 // result.kind: 'done' | 'failed' | 'conflict' | 'deleted'; result.confirmed: the draft and head to go on from
 queue.getSnapshot(); // { waiting, held }, plain data
 queue.discard(heldVersion.id);
+queue.holdAll('conflict'); // the caller stopped by a path of its own: every waiting version is held (not during a run)
 ```
 
 What it guarantees:
@@ -82,6 +84,29 @@ What it guarantees:
 What the caller must do: pass the draft and head it last confirmed to `run`, save no draft while a run is in flight, then
 save the latest text as the draft from `result.confirmed`. The queue only lives in memory for now, and it retries
 nothing by itself: the caller runs it again when the server is back.
+
+### Run by the machine
+
+Given `versions: { queue, head }`, the machine is that caller:
+
+- a run is the machine's one write: while versions wait, its next write runs the queue from its base and head, and the
+  local text is saved after it, on what the run confirmed. Nothing else is sent during a run; text typed meanwhile goes
+  right after. A version queued with nothing else to save schedules a write as an edit does, and a failed run is
+  retried with the usual backoff;
+- the state carries `versions: { waiting, head }` (absent without a queue): the number of versions waiting, and the
+  head revision the last run confirmed, which moves when a version is created. While a version waits, the status is
+  never `saved` and a `flush` does not settle as `saved`;
+- whatever the outcome, the draft and head a run confirmed become the base and head first. `conflict`: the machine is in
+  conflict with that draft, the local text stays, the queue has held its versions. `deleted`: rejected for good. A
+  version refused for good is held by the queue and the saves go on; a refused local text does not stop the versions;
+- a conflict or a deleted document met by the machine's own save or by `refresh` holds every waiting version
+  (`holdAll`) before the writer can resolve it, and a version queued in that state is held at once;
+- a text whose write may have landed: after the machine's own draft save failed, it saves the draft again before it
+  runs the queue, which would take that text for another device's. After a failed run, the first waiting version's text
+  is the one whose write may have landed: a read or a 409 that brings it back is this machine's, not a conflict.
+
+Known limits: the head is only learned from the runs (a version made otherwise costs the next run one `stale` answer);
+the machine still remembers one such unknown text, the last.
 
 ## Tests on Hermes
 
