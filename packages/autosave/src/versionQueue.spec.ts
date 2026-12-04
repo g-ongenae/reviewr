@@ -89,7 +89,7 @@ const fakeServer = () => {
           return { kind: 'rejected', error: '422', permanent: false };
         }
 
-        return { kind: 'created', revision: recorded.revision, head: head() };
+        return { kind: 'created', revision: recorded.revision, head: head(), draft: { ...server.draft } };
       }
       if (server.draft.draftVersion !== input.draftVersion) {
         return { kind: 'conflict', server: { ...server.draft } };
@@ -102,7 +102,7 @@ const fakeServer = () => {
       }
       server.keys.set(input.idempotencyKey, { body, revision: head() });
 
-      return { kind: 'created', revision: head(), head: head() };
+      return { kind: 'created', revision: head(), head: head(), draft: { ...server.draft } };
     });
 
   /** Another device saves `content` as the draft. */
@@ -480,6 +480,24 @@ describe('createVersionQueue', () => {
     expect(result).toEqual({ kind: 'done', confirmed: { draft: { content: 'Latest', draftVersion: 3 }, head: 2 } });
     expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'One']);
     expect(restored.getSnapshot()).toEqual({ waiting: [], held: [] });
+  });
+
+  it("holds the versions after one whose replayed request answers another device's draft", async () => {
+    const { server, queue, from, elsewhere } = start();
+    queue.enqueue('One');
+    queue.enqueue('Two');
+    server.next = ['up', 'lost'];
+    await queue.run(from);
+    elsewhere('Theirs');
+    const result = await queue.run({ draft: { content: 'One', draftVersion: 2 }, head: 1 });
+
+    expect(result).toEqual({
+      kind: 'conflict',
+      server: { content: 'Theirs', draftVersion: 3 },
+      confirmed: { draft: { content: 'One', draftVersion: 2 }, head: 2 },
+    });
+    expect(queue.getSnapshot()).toEqual({ waiting: [], held: [{ id: 'key-2', text: 'Two', reason: 'conflict' }] });
+    expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'One']);
   });
 
   it('queues the same text again when it is clicked while its version request is pending', async () => {
