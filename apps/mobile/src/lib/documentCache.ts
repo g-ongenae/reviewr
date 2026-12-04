@@ -1,6 +1,6 @@
 import type { Document, DocumentDraft } from '@reviewr/shared';
 import type { QueryClient } from '@tanstack/react-query';
-import { createDrafts, draftOf, type Drafts, type DraftsOptions } from './drafts';
+import { createDrafts, draftOf, isGone, type Drafts, type DraftsOptions } from './drafts';
 import type { LocalBuffer } from './localBuffer';
 import { createLocalCopy, type LocalCopy } from './localCopy';
 import { queryKeys } from './queryKeys';
@@ -111,7 +111,15 @@ export const createAppDrafts = (
 
   const fetchDocument = async (id: string): Promise<Document> => {
     const started = ++requests;
-    const document = await restoreKept(id, async () => settle(await options.api.getDocument(id)));
+    const document = await restoreKept(id, async () => {
+      try {
+        return settle(await options.api.getDocument(id));
+      } catch (error) {
+        // Deleted elsewhere: the texts the phone still holds for it are listed, the kept ones too (see `heldTexts`).
+        if (isGone(error)) drafts.markGone(id);
+        throw error;
+      }
+    });
     const rename = renamed.get(id);
     return rename !== undefined && rename.at > started ? { ...document, title: rename.title } : document;
   };

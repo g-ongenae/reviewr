@@ -17,6 +17,9 @@ const retryableClientErrors = new Set([408, 425, 429]);
 /** Statuses that say the document itself is gone: no text will ever be accepted. */
 const goneStatuses = new Set([404, 410]);
 
+/** Whether an answer says the document is gone (deleted elsewhere). */
+export const isGone = (error: unknown): boolean => error instanceof ApiError && goneStatuses.has(error.status);
+
 /**
  * What a failed `saveDraft` means for the autosave: the other device's draft on a draft conflict, `rejected` when
  * sending the same text again cannot help (for good if the document was deleted), `failed` otherwise (network, 5xx).
@@ -72,6 +75,9 @@ export type RestoreOutcome = { kind: 'restored' } | { kind: 'refused' } | { kind
 /** Names the version a restore keeps by its day, as `versionName` of `@reviewr/reconcile` does. */
 const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
 
+/** What produced the session's result: "Keep mine" (the text in the field then) or a merge. */
+export type ConfirmAction = 'keepMine' | 'merge';
+
 /** What the app keeps for an open document, outside its screen: the autosave, its reconciliation, the title. */
 export interface Entry {
   autosave: Autosave;
@@ -83,6 +89,10 @@ export interface Entry {
   users: number;
   /** A screen opened it and does not hold it yet: it is not dropped meanwhile. */
   opening: boolean;
+  /** The action of the last confirmation the session ran: what its `result` is, whatever was typed since. */
+  action?: ConfirmAction;
+  /** A read or a request answered that the document is gone: its versions went with it. */
+  gone: boolean;
 }
 
 export interface Drafts {
@@ -115,6 +125,8 @@ export interface Drafts {
     version: { title: string | null; content: string },
     head: { revision: number; content: string },
   ): Promise<RestoreOutcome>;
+  /** A read answered that the document is gone (see `Entry.gone`). */
+  markGone(id: string): void;
   /** Drops a deleted document's entry without saving; the phone's copy of its text goes too. */
   discard(id: string): void;
   /**
@@ -132,7 +144,8 @@ const isConflict = (error: unknown): boolean => error instanceof ApiError && err
 /** A text the app holds for a document and that the text field does not show. */
 export interface HiddenText {
   text: string;
-  side: Side;
+  /** The side it comes from, or `merged`: the result of a stopped merge, listed once the document is gone. */
+  side: Side | 'merged';
   /** Whether the session holds it, in no version: then the writer may discard it. */
   discardable: boolean;
 }
@@ -141,15 +154,19 @@ export interface HiddenText {
  * The texts of an entry that the editor does not show otherwise: the other device's text of a conflict, and every text
  * the session was given and has not kept, but the one in the text field. None of them is in the text field, and the
  * merge screen is not open when they are listed. The result of a stopped merge is shown on its own (`pendingMerge`).
- * None while a confirmation runs.
+ * Once the document is gone, the versions that kept texts went with it: every text the session holds is listed, kept
+ * or not, and the result too. None while a confirmation runs.
  */
-export const heldTexts = ({ session, autosave }: Pick<Entry, 'session' | 'autosave'>): HiddenText[] => {
-  const { running, texts } = session.getSnapshot();
+export const heldTexts = ({ session, autosave, gone }: Pick<Entry, 'session' | 'autosave' | 'gone'>): HiddenText[] => {
+  const { running, texts, result } = session.getSnapshot();
   if (running) return [];
   const machine = autosave.getSnapshot();
   const hidden: HiddenText[] = texts
-    .filter((held) => !held.kept && held.text !== machine.content)
-    .map(({ text, side }) => ({ text, side, discardable: true }));
+    .filter((held) => (gone || !held.kept) && held.text !== machine.content)
+    .map(({ text, side, kept }) => ({ text, side, discardable: !kept }));
+  if (gone && result !== undefined && result !== machine.content && !hidden.some((held) => held.text === result)) {
+    hidden.unshift({ text: result, side: 'merged', discardable: true });
+  }
   if (machine.status === 'conflict') {
     const text = machine.server.content;
     // The session may have kept it as a version already, or hold it: then it is not listed, or not twice.
@@ -187,21 +204,28 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
     return { ...input, idempotencyKey: newId() };
   };
 
-  const reported = async <T>(request: () => Promise<T>): Promise<T> => {
+  const markGone = (id: string) => {
+    const entry = entries.get(id);
+    if (entry !== undefined) entry.gone = true;
+  };
+
+  const reported = async <T>(id: string, request: () => Promise<T>): Promise<T> => {
     try {
       const answer = await request();
       report.reportSuccess();
       return answer;
     } catch (error) {
+      // Before anyone hears of the failure, so that what it shows already knows.
+      if (isGone(error)) markGone(id);
       report.reportError(error);
       throw error;
     }
   };
   const api: DraftsApi = {
-    getDocument: (id) => reported(() => options.api.getDocument(id)),
-    saveDraft: (id, input) => reported(() => options.api.saveDraft(id, input)),
-    createRevision: (id, input) => reported(() => options.api.createRevision(id, input)),
-    renameDocument: (id, title) => reported(() => options.api.renameDocument(id, title)),
+    getDocument: (id) => reported(id, () => options.api.getDocument(id)),
+    saveDraft: (id, input) => reported(id, () => options.api.saveDraft(id, input)),
+    createRevision: (id, input) => reported(id, () => options.api.createRevision(id, input)),
+    renameDocument: (id, title) => reported(id, () => options.api.renameDocument(id, title)),
   };
 
   const create = (document: Document, base: Draft = draftOf(document)): Entry => {
@@ -241,7 +265,7 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
       debounceMs,
       rename: async (value) => onDocument(await api.renameDocument(id, value), 'title'),
     });
-    return { autosave, session, title, document, users: 0, opening: false };
+    return { autosave, session, title, document, users: 0, opening: false, gone: false };
   };
 
   const entryOf = (id: string): Entry => {
@@ -379,14 +403,18 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
     saveVersion,
 
     async keepMine(id) {
-      const { autosave, session } = entryOf(id);
-      const state = autosave.getSnapshot();
-      if (state.status === 'conflict') await session.confirm(state.content);
+      const entry = entryOf(id);
+      const state = entry.autosave.getSnapshot();
+      if (state.status !== 'conflict' || entry.session.getSnapshot().running) return;
+      entry.action = 'keepMine';
+      await entry.session.confirm(state.content);
     },
 
     async merge(id, text) {
-      const { autosave, session } = entryOf(id);
-      if (autosave.getSnapshot().status === 'conflict') await session.confirm(text);
+      const entry = entryOf(id);
+      if (entry.autosave.getSnapshot().status !== 'conflict' || entry.session.getSnapshot().running) return;
+      entry.action = 'merge';
+      await entry.session.confirm(text);
     },
 
     canRestore,
@@ -414,6 +442,8 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
       autosave.edit(version.content);
       return { kind: 'restored' };
     },
+
+    markGone,
 
     discard(id) {
       const entry = entries.get(id);

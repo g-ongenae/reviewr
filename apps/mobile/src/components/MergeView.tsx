@@ -13,20 +13,30 @@ import {
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextStyle } from 'react-native';
 import { ToolbarButton } from '@/components/ToolbarButton';
-import { changedAgain, conflictCard, handEditStart, mergeFooter, paragraphs, sideNames } from '@/lib/mergeScreen';
+import {
+  changedAgain,
+  conflictCard,
+  conflictKey,
+  handEditStart,
+  mergeFooter,
+  paragraphs,
+  sideNames,
+  type ScreenLock,
+} from '@/lib/mergeScreen';
 import { type Theme, useTheme } from '@/lib/theme';
 
 type Side = 'mine' | 'theirs' | 'both';
 
 /**
- * How a side's text is drawn. Not by colour alone: this device's text is underlined, the other device's is not; text
- * removed is struck through.
+ * How a side's text is drawn. Not by colour alone: this device's text is underlined, removed or not, the other
+ * device's is not; text removed is struck through. Text both devices changed the same way has no tint.
  */
 const sideStyle = (theme: Theme, side: Side, removed = false): TextStyle => ({
   backgroundColor: side === 'mine' ? theme.mineTint : side === 'theirs' ? theme.theirsTint : undefined,
   color: removed ? theme.muted : theme.text,
-  textDecorationLine: removed ? 'line-through' : side === 'mine' ? 'underline' : 'none',
-  textDecorationColor: side === 'mine' && !removed ? theme.accent : undefined,
+  textDecorationLine:
+    side === 'mine' ? (removed ? 'underline line-through' : 'underline') : removed ? 'line-through' : 'none',
+  textDecorationColor: side === 'mine' ? theme.accent : undefined,
 });
 
 /** One side's edit of a passage: what it removed, then what it added. */
@@ -40,23 +50,32 @@ const Edit = ({ side, removed, added }: { side: Side; removed: string; added: st
   );
 };
 
-/** A merged text confirmed earlier that did not get saved: shown until the writer retries or discards it. */
+/**
+ * A merged text confirmed earlier that did not get saved: shown until the writer retries or discards it. The one place
+ * that says why it stopped, and, in the merge screen, that the choices are frozen meanwhile.
+ */
 export const PendingMerge = ({
   text,
+  reason,
+  frozenChoices = false,
   busy,
   onRetry,
   onDismiss,
 }: {
   text: string;
+  /** Why it was not saved, said as a sentence. */
+  reason: string;
+  frozenChoices?: boolean;
   busy: boolean;
   onRetry: () => void;
   onDismiss: () => void;
 }) => {
   const theme = useTheme();
   return (
-    <View style={[styles.card, { borderColor: theme.border, backgroundColor: theme.card }]}>
-      <Text style={{ color: theme.muted }}>
-        Your merged text was not saved. Retry it as it is, or copy what you need, then discard it.
+    <View accessibilityRole="alert" style={[styles.card, { borderColor: theme.accent, backgroundColor: theme.card }]}>
+      <Text style={{ color: theme.text }}>
+        {reason} Retry it as it is, or copy what you need, then discard it.
+        {frozenChoices && ' Until then, the choices below cannot be changed.'}
       </Text>
       <Text selectable style={[styles.prose, { color: theme.text }]}>
         {text}
@@ -76,8 +95,11 @@ export interface MergeViewProps {
   theirs: string;
   /** A confirmation runs: every choice, Cancel and Confirm are frozen until it ends. */
   busy: boolean;
-  /** The merged text of a confirmation that stopped: it must be retried or discarded before a new one. */
-  pending?: { text: string; onRetry: () => void; onDismiss: () => void };
+  /**
+   * The merged text of a confirmation that stopped, and why: it must be retried or discarded before a new one, and the
+   * choices are frozen meanwhile, as Retry sends that text, not what the screen shows.
+   */
+  pending?: { text: string; reason: string; onRetry: () => void; onDismiss: () => void };
   /** Receives the merged text. Nothing is applied before. */
   onConfirm: (text: string) => void;
   onCancel: () => void;
@@ -95,7 +117,9 @@ export const MergeView = ({ base, mine, theirs, busy, pending, onConfirm, onCanc
   if (state.base !== base || state.mine !== mine || state.theirs !== theirs) {
     setState(recompute(state, base, mine, theirs));
   }
-  const footer = mergeFooter(state, { busy, pending: pending !== undefined });
+  const lock = { busy, pending: pending !== undefined };
+  const footer = mergeFooter(state, lock);
+  const frozen = busy || lock.pending;
 
   return (
     <View style={styles.container}>
@@ -111,16 +135,23 @@ export const MergeView = ({ base, mine, theirs, busy, pending, onConfirm, onCanc
           confirm.
         </Text>
         <View style={styles.legend}>
-          {(['mine', 'theirs'] as const).map((side) => (
+          {(['mine', 'theirs', 'both'] as const).map((side) => (
             <Text key={side} style={{ color: theme.muted }}>
-              <Text style={[styles.legendName, { color: theme.text }]}>{sideNames[side]} </Text>
-              <Text style={sideStyle(theme, side)}>{side === 'mine' ? 'underlined' : 'highlighted'}</Text>{' '}
+              <Text style={[styles.legendName, { color: theme.text }]}>
+                {side === 'both' ? 'Both devices' : sideNames[side]}{' '}
+              </Text>
+              {side !== 'both' && (
+                <>
+                  <Text style={sideStyle(theme, side)}>{side === 'mine' ? 'underlined' : 'highlighted'}</Text>{' '}
+                </>
+              )}
               <Text style={sideStyle(theme, side, true)}>removed</Text>
             </Text>
           ))}
         </View>
 
-        {changedAgain(state) && (
+        {/* While a merged text waits, its card says why it stopped: one message, where the writer acts. */}
+        {changedAgain(state) && pending === undefined && (
           <Text
             accessibilityRole="alert"
             style={[styles.banner, { backgroundColor: theme.warning, color: theme.text }]}
@@ -129,7 +160,7 @@ export const MergeView = ({ base, mine, theirs, busy, pending, onConfirm, onCanc
             another look.
           </Text>
         )}
-        {pending !== undefined && <PendingMerge {...pending} busy={busy} />}
+        {pending !== undefined && <PendingMerge {...pending} frozenChoices busy={busy} />}
         {state.orphans.map((orphan, index) => (
           <View key={index} style={[styles.card, { borderColor: theme.border, backgroundColor: theme.card }]}>
             <Text style={{ color: theme.muted }}>
@@ -142,37 +173,47 @@ export const MergeView = ({ base, mine, theirs, busy, pending, onConfirm, onCanc
             <ToolbarButton
               label="Dismiss this hand-written text"
               text="Dismiss"
-              disabled={busy}
+              disabled={frozen}
               onPress={() => setState(dismissOrphan(state, index))}
             />
           </View>
         ))}
 
-        {paragraphs(state).map(({ runs, conflicts }, key) => (
-          <View key={key} style={styles.paragraph}>
-            <Text selectable style={[styles.prose, { color: theme.text }]}>
-              {runs.map((run, i) =>
-                run.kind === 'text' ? (
-                  run.text
-                ) : run.kind === 'change' ? (
-                  <Change key={i} part={run.part} />
-                ) : (
-                  <ConflictMark key={i} index={run.index} entry={state.conflicts[run.index]} />
-                ),
-              )}
-            </Text>
-            {conflicts.map((index) => (
-              <ConflictChoices
-                key={index}
-                state={state}
-                index={index}
-                busy={busy}
-                onResolve={(resolution) => setState(resolveConflict(state, index, resolution))}
-                onKeepEarlier={() => setState(keepEarlierChoice(state, index))}
-              />
-            ))}
-          </View>
-        ))}
+        {paragraphs(state).map(({ runs, conflicts }, key) =>
+          runs.length === 0 ? (
+            // A blank line of the text: the gaps around it and its own height make one line.
+            <View key={key} style={styles.blankLine} />
+          ) : (
+            <View key={key} style={styles.paragraph}>
+              <Text selectable style={[styles.prose, { color: theme.text }]}>
+                {runs.map((run, i) =>
+                  run.kind === 'text' ? (
+                    run.text
+                  ) : run.kind === 'change' ? (
+                    <Change key={i} part={run.part} />
+                  ) : (
+                    <ConflictMark key={i} index={run.index} entry={state.conflicts[run.index]} />
+                  ),
+                )}
+              </Text>
+              {conflicts.map((index) => {
+                const entry = state.conflicts[index];
+                return (
+                  entry !== undefined && (
+                    <ConflictChoices
+                      key={conflictKey(entry)}
+                      state={state}
+                      index={index}
+                      lock={lock}
+                      onResolve={(resolution) => setState(resolveConflict(state, index, resolution))}
+                      onKeepEarlier={() => setState(keepEarlierChoice(state, index))}
+                    />
+                  )
+                );
+              })}
+            </View>
+          ),
+        )}
       </ScrollView>
 
       <View style={[styles.footer, { borderColor: theme.border, backgroundColor: theme.background }]}>
@@ -192,9 +233,8 @@ export const MergeView = ({ base, mine, theirs, busy, pending, onConfirm, onCanc
   );
 };
 
-/** A change already applied, in its side's style. A change both sides made is plain text. */
-const Change = ({ part }: { part: ChangePart }) =>
-  part.kind === 'both' ? part.text : <Edit side={part.kind} removed={part.base} added={part.text} />;
+/** A change already applied, in its side's style. A change both sides made shows what it removed, untinted. */
+const Change = ({ part }: { part: ChangePart }) => <Edit side={part.kind} removed={part.base} added={part.text} />;
 
 /** A conflict in the running text: its number, then each side's text, or the text chosen once it is resolved. */
 const ConflictMark = ({ index, entry }: { index: number; entry?: ConflictEntry }) => {
@@ -226,18 +266,19 @@ const ConflictMark = ({ index, entry }: { index: number; entry?: ConflictEntry }
 interface ConflictChoicesProps {
   state: Reconciliation;
   index: number;
-  busy: boolean;
+  lock: ScreenLock;
   onResolve: (resolution: ConflictResolution) => void;
   onKeepEarlier: () => void;
 }
 
 /** The choices of one conflict, after the paragraph that holds it: each side's text to tap, both, or a hand edit. */
-const ConflictChoices = ({ state, index, busy, onResolve, onKeepEarlier }: ConflictChoicesProps) => {
+const ConflictChoices = ({ state, index, lock, onResolve, onKeepEarlier }: ConflictChoicesProps) => {
   const theme = useTheme();
-  const card = conflictCard(state, index);
+  const card = conflictCard(state, index, lock);
   const entry = state.conflicts[index];
   if (card === undefined || entry === undefined) return null;
   const { part } = entry;
+  const disabled = !card.editable;
 
   return (
     <View
@@ -260,8 +301,8 @@ const ConflictChoices = ({ state, index, busy, onResolve, onKeepEarlier }: Confl
             key={side}
             accessibilityRole="button"
             accessibilityLabel={`Keep ${sideNames[side]}: ${part[side] === '' ? 'removes the passage' : part[side]}`}
-            accessibilityState={{ selected: chosen, disabled: busy }}
-            disabled={busy}
+            accessibilityState={{ selected: chosen, disabled }}
+            disabled={disabled}
             onPress={() => onResolve(side)}
             style={({ pressed }) => [
               styles.option,
@@ -270,7 +311,7 @@ const ConflictChoices = ({ state, index, busy, onResolve, onKeepEarlier }: Confl
                 backgroundColor: pressed ? theme.border : theme.card,
               },
               chosen && styles.optionChosen,
-              busy && styles.disabled,
+              disabled && styles.disabled,
             ]}
           >
             <Text style={[styles.optionLabel, { color: theme.text }]}>
@@ -291,14 +332,16 @@ const ConflictChoices = ({ state, index, busy, onResolve, onKeepEarlier }: Confl
           label="Keep both"
           text={card.chosen === 'both' ? '✓ Keep both' : 'Keep both'}
           kind={card.chosen === 'both' ? 'primary' : 'neutral'}
-          disabled={busy}
+          selected={card.chosen === 'both'}
+          disabled={disabled}
           onPress={() => onResolve('both')}
         />
         <ToolbarButton
           label="Edit by hand"
           text={card.chosen === 'edit' ? '✓ Edit by hand' : 'Edit by hand'}
           kind={card.chosen === 'edit' ? 'primary' : 'neutral'}
-          disabled={busy}
+          selected={card.chosen === 'edit'}
+          disabled={disabled}
           onPress={() => onResolve(handEditStart(entry))}
         />
       </View>
@@ -311,7 +354,7 @@ const ConflictChoices = ({ state, index, busy, onResolve, onKeepEarlier }: Confl
         <ToolbarButton
           label="Keep my earlier choice"
           text="Keep my earlier choice"
-          disabled={busy}
+          disabled={disabled}
           onPress={onKeepEarlier}
         />
       )}
@@ -324,9 +367,10 @@ const ConflictChoices = ({ state, index, busy, onResolve, onKeepEarlier }: Confl
               styles.input,
               styles.prose,
               { color: theme.text, borderColor: theme.border, backgroundColor: theme.card },
+              !card.editable && styles.disabled,
             ]}
             value={card.edit.value}
-            editable={!busy}
+            editable={card.editable}
             multiline
             textAlignVertical="top"
             onChangeText={(edit) => onResolve({ edit })}
@@ -346,6 +390,7 @@ const styles = StyleSheet.create({
   banner: { padding: 12, borderRadius: 8, overflow: 'hidden' },
   prose: { fontSize: 18, lineHeight: 28, fontFamily: 'serif' },
   paragraph: { gap: 12 },
+  blankLine: { height: 14 },
   number: { color: '#fff', fontWeight: '700', fontSize: 13, fontFamily: undefined },
   card: { gap: 10, padding: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8 },
   conflict: { borderLeftWidth: 4 },

@@ -20,6 +20,8 @@ type Props = {
    * muted, in the accent colour while the part is shown. Screen readers hear whether it is expanded.
    */
   expanded?: boolean;
+  /** A choice among others, drawn as chosen by its caller: screen readers hear whether it is selected. */
+  selected?: boolean;
 };
 
 const colors = (theme: Theme, kind: ToolbarButtonKind, pressed: boolean, expanded: boolean | undefined) => {
@@ -48,13 +50,14 @@ export const ToolbarButton = ({
   kind = 'neutral',
   disabled = false,
   expanded,
+  selected,
 }: Props) => {
   const theme = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      accessibilityState={{ disabled, expanded }}
+      accessibilityState={{ disabled, expanded, selected }}
       // The same state as an ARIA prop, which React Native Web also passes on.
       aria-expanded={expanded}
       // TalkBack offers "expand" or "collapse" on a button with an expanded state: either one toggles it.

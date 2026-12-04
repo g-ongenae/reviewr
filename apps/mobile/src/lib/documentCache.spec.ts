@@ -38,6 +38,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('createAppDrafts: a document deleted elsewhere', () => {
+  it('a read that finds the document gone marks its entry, so that every text the phone holds is listed', async () => {
+    const { server, entry, fetch } = await setup();
+    expect(entry.gone).toBe(false);
+    server.gone = true;
+    await expect(fetch()).rejects.toThrow();
+    expect(entry.gone).toBe(true);
+  });
+});
+
 describe('createAppDrafts: the cache never goes back', () => {
   it('a late read does not bring an older draft back, nor show it as saved once the document is opened again', async () => {
     const { server, drafts, entry, leave, cached, lateRead } = await setup();
