@@ -25,7 +25,7 @@ const autosave = createAutosave({
   },
   debounceMs: 1000, // optional
   retryDelayMs: (attempt) => 1000 * 2 ** (attempt - 1), // optional, capped at 30 s by default
-  timers: { setTimeout, clearTimeout }, // optional, defaults to the global ones
+  timers: { setTimeout, clearTimeout }, // optional, defaults to the global ones; must not call back into the machine synchronously
   versions: { queue, head }, // optional: a version queue (below) and the head revision the editor was opened on
 });
 
@@ -70,17 +70,20 @@ What it guarantees:
 - an unreachable server or a 5xx leaves the version, and the ones after it, waiting. A version request whose answer was
   lost is sent again exactly as it was (same key, same body), so the server answers the revision it made, if any, with
   the draft as it is now, which the rule below judges, the version counting as created. A draft save whose answer was
-  lost is sent again on the same counter: the server answers it as saved while its draft still holds that text, and
-  with a 409 once another text moved the counter, which the rule below judges too;
+  lost is sent again by the next run on the counter of the draft the caller gives it: the same one, unless a newer read
+  moved it first. The server answers it as saved while its draft still holds that text, and with a 409 once another
+  text moved the counter, which the rule below judges too. A keyed replay keeps its key; a version request rebuilt
+  after a refusal takes a new one; a draft save has none;
 - a draft that holds the text the run started from, whatever its counter, is this device's: the caller vouches for
   that text, and a draft holding it loses nothing of another device's, even one that wrote another text and put that
   one back. The run writes over it, and over a draft holding the version's own text (its counter alone moved, or the
-  request landed): the request is sent again on the server's counter, with a new key. Any other draft, a later waiting
+  request landed), which is this device's too: the request is sent again on the server's counter. Any other draft, a later waiting
   version's text included, is another device's: no queued text is written over it, and every waiting version is held
-  (`conflict`). A head moved elsewhere is no conflict: the version request is sent again on the server's head, with a
-  new key. Versions already created stay;
+  (`conflict`). A head moved elsewhere is no conflict: the version request is sent again on the server's head. Versions
+  already created stay;
 - a version request is kept on its version before it leaves, so a snapshot taken at any moment sends it again as it was.
-  A run hands back every counter and head the server reported, also when it then fails;
+  A run hands back the last draft and head it was answered (`confirmed`), also when it then fails, and another device's
+  draft separately (`server`) on a conflict;
 - a version refused for good is held (`refused`) and the next one goes on; a deleted document holds every waiting
   version (`deleted`). A held version keeps its text and name until `discard`;
 - the same text queued twice in a row is one version, as long as its requests have not left: the last name given wins,
@@ -100,31 +103,30 @@ Given `versions: { queue, head }`, the machine is that caller:
   retried with the usual backoff;
 - the state carries `versions: { waiting, head }` (absent without a queue): the number of versions waiting, and the
   head revision the last run confirmed, which moves when a version is created. While a version waits, the status is
-  never `saved` and a `flush` does not settle as `saved`. A `flush` waits for the run, then settles on its outcome: a
-  failure, a conflict or a deleted document, or else on the save of the latest text that follows (saved, failed,
-  conflict, or rejected for a refused local text);
+  never `saved` and a `flush` does not settle as `saved`. A `flush` waits for the run in flight, then settles on its
+  outcome (`failed`, `conflict`, or `rejected` for a deleted document), or else on what follows: the save of the latest
+  text (`saved`, `failed`, `conflict`, `rejected`), or `rejected` at once when the local text is a refused one;
 - whatever the outcome, the draft and head a run confirmed become the base and head first. `conflict`: the queue has
   held its versions and the local text stays; the machine then judges the newest draft it knows, that one or a newer one
   read during the run, as it judges any read: holding a text of this machine, it is the base; otherwise the machine is
   in conflict with it, shown over an old refusal of the local text. `deleted`: rejected for good. A version refused for
-  good is held by the queue and the saves go on; a refused local text does not stop the versions;
+  good is held by the queue and the saves go on; a refused local text does not stop the versions (but see the limits);
 - a conflict met by the machine's own save or by a draft given to `refresh`, and a deleted document met by its own save,
   hold every waiting version (`holdAll`) as the machine stops, so before `resolve` can be called, and a version queued
-  in that state is held at once. A read that finds the document gone cannot reach the machine: `refresh` only takes a
+  while it is stopped is held as soon as the machine hears of it (at the latest, at its next entry point). A read that finds the document gone cannot reach the machine: `refresh` only takes a
   draft;
 - a text whose write may have landed: after the machine's own draft save failed, it saves the draft again before it
-  runs the queue, which would take that text for another device's. When the local text is a refused one, which is never
-  sent again, the base's text is sent on the base's counter instead: it lands, or its 409 says what the server holds
-  (a conflict there is shown over the old refusal). A refusal of that text too stops it: the versions wait. After a
-  failed run, the first waiting version's text is the one whose write may have landed: a read or a 409 that brings it
+  runs the queue, which would take that text for another device's. After a failed run, the first waiting version's text is the one whose write may have landed: a read or a 409 that brings it
   back is this machine's, not a conflict;
-- every entry point (`edit`, `flush`, `resolve`, `refresh`, `getSnapshot`) first brings the machine up to date with the
+- every entry point (`edit`, `flush`, `resolve`, `refresh`, `getSnapshot`, `dispose`) first brings the machine up to date with the
   queue, so a listener of the queue called before the machine's own reads no stale state and cannot clear a conflict
   before the version just queued in it is held.
 
 Known limits: the head is only learned from the runs (a version made otherwise can cost the next run one `stale`
-answer, unless the version request is a keyed replay or the draft already is the head);
-the machine still remembers one such unknown text, the last; a version whose request landed but whose answer was lost
+answer, unless the version request is a keyed replay or the draft already is the head); the machine still remembers
+one such unknown text, the last; when its own draft save's outcome is unknown and the local text is a refused one,
+never sent again, the versions wait (shown, never `saved`) until the writer changes that text, whose save settles the
+unknown outcome first; a version whose request landed but whose answer was lost
 is held like the others when the machine then stops on another device's draft, so it can be in the history and held.
 
 ## Tests on Hermes
