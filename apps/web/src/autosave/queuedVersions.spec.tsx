@@ -1,0 +1,252 @@
+import type { CreateRevisionInput, Document, SaveDraftInput } from '@reviewr/shared';
+import type { QueryClient } from '@tanstack/react-query';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { act, renderHook } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { queryKeys, reachability } from '../api';
+import { createQueryClient } from '../queryClient';
+import {
+  abandonAutosave,
+  blankDocument,
+  discardAutosave,
+  discardVersion,
+  entryOf,
+  queueVersion,
+  useAutosave,
+  useAutosaveGuard,
+  useQueuedVersions,
+} from './useAutosave';
+
+const fetchMock = vi.mocked(fetch);
+
+const reply = (status: number, body?: unknown) =>
+  ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: () => (body === undefined ? Promise.reject(new Error('No body')) : Promise.resolve(structuredClone(body))),
+  }) as unknown as Response;
+
+/** The one document on the server, at revision 2. */
+let server: Document;
+/** The versions the server made: name and text. */
+let versions: { name: string | null; content: string }[];
+/** While set, every request answers 503: the server cannot be reached. */
+let unreachable: boolean;
+/** While set, every version request is refused for good (413, too large). */
+let refuseVersions: boolean;
+let calls: { method: string; path: string }[];
+let queryClient: QueryClient;
+
+/** The API's rules for `PUT /documents/:id/draft` and `POST /documents/:id/revisions`. */
+const fakeApi = (method: string, path: string, body: unknown): Response => {
+  if (unreachable) return reply(503, { statusCode: 503, message: 'Unavailable' });
+  const draft = server.draft ?? { content: server.content, draftVersion: 1, baseRevision: null };
+  if (method === 'PUT' && path === '/documents/doc/draft') {
+    const input = body as SaveDraftInput;
+    if (draft.content === input.content) return reply(200, draft);
+    if (draft.draftVersion !== input.draftVersion) {
+      return reply(409, { statusCode: 409, message: 'Conflict', code: 'draft_conflict', draft });
+    }
+    server = { ...server, draft: { ...draft, content: input.content, draftVersion: draft.draftVersion + 1 } };
+    return reply(200, server.draft);
+  }
+  if (method === 'POST' && path === '/documents/doc/revisions') {
+    if (refuseVersions) return reply(413, { statusCode: 413, message: 'Too large' });
+    const input = body as CreateRevisionInput;
+    if (draft.draftVersion !== input.draftVersion) {
+      return reply(409, { statusCode: 409, message: 'Conflict', code: 'draft_conflict', draft });
+    }
+    if (server.revision !== (input.baseRevision ?? 0)) {
+      return reply(409, { statusCode: 409, message: 'Conflict', code: 'stale_revision', revision: server.revision });
+    }
+    versions.push({ name: input.name ?? null, content: draft.content });
+    const revision = server.revision + 1;
+    server = { ...server, revision, content: draft.content, draft: { ...draft, baseRevision: revision } };
+    return reply(200, { ...server, savedRevision: revision });
+  }
+  return reply(404, { statusCode: 404, message: 'Not found' });
+};
+
+const wrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+
+/** An editor of the document: its machine, and the versions it holds. */
+const openEditor = (document: Document = server, create = false) =>
+  renderHook(() => ({ autosave: useAutosave(document, create), versions: useQueuedVersions(document.id) }), {
+    wrapper,
+  });
+
+/** Lets `ms` go by, and every answer that follows. */
+const elapse = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+const versionRequests = () => calls.filter((call) => call.method === 'POST');
+
+/** A version refused for good, then a later text saved as the draft: the machine is `saved`, the version held. */
+const holdOne = async () => {
+  const editor = openEditor();
+  refuseVersions = true;
+  act(() => {
+    editor.result.current.autosave.autosave.edit('too large a version');
+    queueVersion(queryClient, 'doc', 'too large a version', 'Big');
+    editor.result.current.autosave.autosave.edit('the text after it');
+  });
+  editor.unmount();
+  await elapse();
+  expect(server.draft?.content).toBe('the text after it');
+  expect(entryOf(queryClient, 'doc')?.autosave.getSnapshot().status).toBe('saved');
+  refuseVersions = false;
+};
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  server = {
+    id: 'doc',
+    title: 'Title',
+    revision: 2,
+    content: 'the head',
+    createdAt: '2026-11-01T10:00:00.000Z',
+    updatedAt: '2026-11-02T10:00:00.000Z',
+    draft: { content: 'the head', draftVersion: 3, baseRevision: 2 },
+  };
+  versions = [];
+  unreachable = false;
+  refuseVersions = false;
+  calls = [];
+  queryClient = createQueryClient();
+  queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } });
+  queryClient.setQueryData(queryKeys.document('doc'), server);
+  queryClient.setQueryData(queryKeys.revisions('doc'), []);
+  fetchMock.mockImplementation((input, init) => {
+    const method = init?.method ?? 'GET';
+    const path = new URL(input instanceof Request ? input.url : input.toString(), 'http://localhost').pathname.replace(
+      /^\/api/,
+      '',
+    );
+    calls.push({ method, path });
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+    return Promise.resolve(fakeApi(method, path, body));
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  reachability.reportSuccess();
+  fetchMock.mockReset();
+});
+
+describe('the registry’s queue of versions', () => {
+  it('keeps an entry whose version waits after its editor left, then sends it once the server answers', async () => {
+    unreachable = true;
+    const editor = openEditor();
+    act(() => {
+      editor.result.current.autosave.autosave.edit('a version typed offline');
+      expect(queueVersion(queryClient, 'doc', 'a version typed offline', 'Offline')).toBe(true);
+    });
+    editor.unmount();
+    await elapse();
+    expect(entryOf(queryClient, 'doc')?.autosave.getSnapshot()).toMatchObject({
+      status: 'retrying',
+      versions: { waiting: 1, head: 2 },
+    });
+
+    // Every retry fails: the entry stays, whatever the time.
+    await elapse(120_000);
+    expect(entryOf(queryClient, 'doc')).toBeDefined();
+    expect(versionRequests()).toEqual([]);
+
+    unreachable = false;
+    await elapse(30_000);
+    expect(versions).toEqual([{ name: 'Offline', content: 'a version typed offline' }]);
+    // In the cache as after the editor's own "Save version": the head, the draft, and the history read again.
+    expect(queryClient.getQueryData<Document>(queryKeys.document('doc'))).toMatchObject({
+      revision: 3,
+      content: 'a version typed offline',
+      draft: { content: 'a version typed offline', draftVersion: 4 },
+    });
+    expect(queryClient.getQueryState(queryKeys.revisions('doc'))?.isInvalidated).toBe(true);
+    // Saved, nothing held: the entry goes, as any machine whose editor was left.
+    expect(entryOf(queryClient, 'doc')).toBeUndefined();
+  });
+
+  it('keeps an entry whose version is held behind a saved draft, finds it again, and drops it only on discard', async () => {
+    await holdOne();
+    const entry = entryOf(queryClient, 'doc');
+    expect(entry).toBeDefined();
+
+    // The writer discards the document's texts: not the held version, which they were not shown.
+    discardAutosave(queryClient, 'doc');
+    expect(entryOf(queryClient, 'doc')).toBe(entry);
+
+    // Reopened: the same machine, and the held version with its text and name.
+    const editor = openEditor();
+    expect(entryOf(queryClient, 'doc')).toBe(entry);
+    const [held] = editor.result.current.versions.held;
+    expect(editor.result.current.versions).toEqual({
+      waiting: [],
+      held: [{ id: held?.id, text: 'too large a version', name: 'Big', reason: 'refused' }],
+    });
+    editor.unmount();
+    await elapse();
+    expect(entryOf(queryClient, 'doc')).toBe(entry);
+
+    // Read with no editor shown, then discarded: the entry goes.
+    const reader = renderHook(() => useQueuedVersions('doc'), { wrapper });
+    expect(reader.result.current.held).toHaveLength(1);
+    act(() => discardVersion(queryClient, 'doc', held?.id ?? ''));
+    expect(reader.result.current.held).toEqual([]);
+    await elapse();
+    expect(entryOf(queryClient, 'doc')).toBeUndefined();
+  });
+
+  it('warns on closing the page while a version waits or is held', async () => {
+    renderHook(() => useAutosaveGuard(), { wrapper });
+    const unload = () => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    await holdOne();
+    expect(unload()).toBe(true);
+
+    const [held] = entryOf(queryClient, 'doc')?.versions.getSnapshot().held ?? [];
+    act(() => discardVersion(queryClient, 'doc', held?.id ?? ''));
+    await elapse();
+    expect(unload()).toBe(false);
+
+    unreachable = true;
+    const editor = openEditor();
+    act(() => {
+      queueVersion(queryClient, 'doc', 'another version');
+    });
+    expect(unload()).toBe(true);
+    editor.unmount();
+    unreachable = false;
+    await elapse(30_000);
+    expect(unload()).toBe(false);
+  });
+
+  it('loses the queue in a crash ("dispose all"): nothing is sent after it', async () => {
+    unreachable = true;
+    const editor = openEditor();
+    act(() => {
+      queueVersion(queryClient, 'doc', 'queued before the crash');
+    });
+    await elapse();
+    abandonAutosave(queryClient);
+    expect(entryOf(queryClient, 'doc')).toBeUndefined();
+    editor.unmount();
+    unreachable = false;
+    calls = [];
+    await elapse(120_000);
+    expect(calls).toEqual([]);
+  });
+
+  it('queues nothing for a page whose document does not exist yet, nor without a machine', () => {
+    const page = openEditor(blankDocument('page'), true);
+    expect(queueVersion(queryClient, 'page', 'a first text')).toBe(false);
+    expect(page.result.current.versions).toEqual({ waiting: [], held: [] });
+    expect(queueVersion(queryClient, 'unknown', 'a text')).toBe(false);
+  });
+});
