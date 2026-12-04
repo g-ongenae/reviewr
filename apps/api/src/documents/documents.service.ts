@@ -1,12 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import {
-  ConflictException,
-  HttpStatus,
-  Inject,
-  Injectable,
-  NotFoundException,
-  UnprocessableEntityException,
-} from '@nestjs/common';
+import { ConflictException, HttpStatus, Inject, Injectable, UnprocessableEntityException } from '@nestjs/common';
 import type {
   ConflictBody,
   DeleteDocumentInput,
@@ -36,6 +29,7 @@ import { RenameDocumentDto } from './dto/rename-document.dto.js';
 import { SaveDraftDto } from './dto/save-draft.dto.js';
 import { UpdateDocumentDto } from './dto/update-document.dto.js';
 import { recordedRevision, recordRevision, reserveCreation, revisionRequestHash } from './idempotency.js';
+import { documentNotFound, revisionNotFound } from './not-found.js';
 
 /** Revision number of the first save of a document. */
 const firstRevision: number = 1;
@@ -62,11 +56,11 @@ const staleRevision = (revision: number, baseRevision: number): ConflictDetail =
 });
 
 /**
- * Narrow an optional row, throwing a 404 when it is missing.
+ * Narrow an optional row, throwing a 404 `document_not_found` when it is missing.
  */
 const assertFound = <T>(row: T | undefined, id: string): T => {
   if (row === undefined) {
-    throw new NotFoundException(`Document ${id} not found`);
+    throw documentNotFound(id);
   }
 
   return row;
@@ -418,7 +412,7 @@ export class DocumentsService {
       });
     if (row === undefined) {
       await this.get(documentId);
-      throw new NotFoundException(`Revision ${revisionNumber} of document ${documentId} not found`);
+      throw revisionNotFound(documentId, revisionNumber);
     }
 
     return toRevisionSummary(row);
@@ -483,7 +477,7 @@ export class DocumentsService {
   }
 
   /**
-   * Get a single revision of a document, with its content.
+   * Get a single revision of a document, with its content. A missing document is told from a missing revision.
    */
   public async getRevision(documentId: string, revisionNumber: number): Promise<Revision> {
     const [row] = await this.db
@@ -491,7 +485,8 @@ export class DocumentsService {
       .from(revisions)
       .where(and(eq(revisions.documentId, documentId), eq(revisions.revision, revisionNumber)));
     if (row === undefined) {
-      throw new NotFoundException(`Revision ${revisionNumber} of document ${documentId} not found`);
+      await this.get(documentId);
+      throw revisionNotFound(documentId, revisionNumber);
     }
 
     return toRevision(row);
