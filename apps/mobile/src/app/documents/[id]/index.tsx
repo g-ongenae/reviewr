@@ -19,7 +19,7 @@ import type { LocalCopy } from '@/lib/localCopy';
 import { pendingMerge } from '@/lib/mergeScreen';
 import type { TitleState } from '@/lib/title';
 import { useTheme } from '@/lib/theme';
-import { createVersionName } from '@/lib/versionName';
+import { createVersionName, savedVersionName } from '@/lib/versionName';
 import { useWritingBaselines } from '@/lib/writingBaselines';
 import { useWritingStatsPanel } from '@/lib/writingStatsPanel';
 
@@ -156,7 +156,7 @@ const Editor = ({ document }: { document: Document }) => {
     mutationFn: () =>
       versionName.save(
         (name) => drafts.saveVersion(document.id, document.revision, name),
-        async (saved) => (await api.getRevision(saved.id, saved.revision)).name,
+        (saved) => savedVersionName(saved, (documentId, revision) => api.getRevision(documentId, revision)),
       ),
   });
 

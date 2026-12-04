@@ -850,12 +850,18 @@ describe('createDrafts', () => {
     it('"Save version" makes nothing of an empty draft, then makes revision 1 on no base', async () => {
       const { server, drafts, entry, state } = draftOnly();
       const createRevision = vi.spyOn(server, 'createRevision');
-      expect(await drafts.saveVersion('doc', 0)).toMatchObject({ revision: 0, content: '' });
+      // Nothing saved: no revision holds the text, and its name, if any, was not taken.
+      expect(await drafts.saveVersion('doc', 0)).toMatchObject({ revision: 0, content: '', savedRevision: null });
       expect(server.revisions).toEqual([]);
 
       entry.autosave.edit('first words');
       const saved = await drafts.saveVersion('doc', 0);
-      expect(saved).toMatchObject({ revision: 1, content: 'first words', draft: { baseRevision: 1 } });
+      expect(saved).toMatchObject({
+        revision: 1,
+        savedRevision: 1,
+        content: 'first words',
+        draft: { baseRevision: 1 },
+      });
       expect(server.revisions).toEqual([{ revision: 1, content: 'first words', name: undefined }]);
       expect(createRevision.mock.calls.map(([, input]) => input.baseRevision)).toEqual([null, null]);
       expect(state()).toMatchObject({ status: 'saved', content: 'first words' });

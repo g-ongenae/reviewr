@@ -1,3 +1,4 @@
+import type { Revision, SavedVersion } from '@reviewr/shared';
 import { revisionNameMaxLength } from '@reviewr/shared';
 
 /** The name field of "Save version", under the editor's status line. */
@@ -33,6 +34,22 @@ export interface VersionName {
 export const versionNameToSend = (value: string): string | undefined => {
   const trimmed = value.trim().slice(0, revisionNameMaxLength);
   return trimmed === '' ? undefined : trimmed;
+};
+
+/**
+ * The name of the version a "Save version" made, to compare with the name sent. It is read on `savedRevision`, the
+ * revision that holds the text of the request: a request sent again after a lost answer answers the document as it is
+ * now, whose head may be a later version made elsewhere. Without `savedRevision` (an answer to a request without a
+ * key), the head is the version saved. A draft that already was the head saves nothing and ignores the name: the head
+ * is then read, and its name is the one it had. No revision (`savedRevision` null, or no head) has no name.
+ */
+export const savedVersionName = async (
+  saved: SavedVersion,
+  getRevision: (documentId: string, revision: number) => Promise<Revision>,
+): Promise<string | null> => {
+  const revision = saved.savedRevision === undefined ? saved.revision : saved.savedRevision;
+  if (revision === null || revision === 0) return null;
+  return (await getRevision(saved.id, revision)).name;
 };
 
 const closed: VersionNameState = { open: false, value: '', saving: false };

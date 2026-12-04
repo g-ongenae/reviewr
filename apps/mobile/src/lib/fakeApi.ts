@@ -5,6 +5,7 @@ import type {
   DeleteDocumentInput,
   Document,
   DocumentDraft,
+  Revision,
   SaveDraftInput,
   SavedVersion,
 } from '@reviewr/shared';
@@ -146,8 +147,9 @@ export class FakeApi implements DraftsApi {
       this.revisions[this.revisions.length - 1]!.name = name;
       this.document.draft = { ...this.draft, baseRevision: this.document.revision };
     }
+    if (idempotencyKey === undefined) return this.read();
     // The empty draft of a document without a version saves nothing, and records no key.
-    if (idempotencyKey === undefined || this.document.revision === 0) return this.read();
+    if (this.document.revision === 0) return { ...this.read(), savedRevision: null };
     const savedRevision = this.document.revision;
     this.versionKeys.set(idempotencyKey, { request, savedRevision });
     if (this.lostVersionAnswers > 0) {
@@ -155,6 +157,14 @@ export class FakeApi implements DraftsApi {
       throw new NetworkError(new TypeError('Network request failed'));
     }
     return { ...this.read(), savedRevision };
+  }
+
+  async getRevision(documentId: string, revision: number): Promise<Revision> {
+    await this.gate(`getRevision ${revision}`);
+    const found = this.revisions.find((item) => item.revision === revision);
+    if (found === undefined) throw new ApiError(404, { statusCode: 404, message: 'Revision not found' });
+    const { title, createdAt } = this.document;
+    return { documentId, revision, title, name: found.name ?? null, content: found.content, createdAt };
   }
 
   /**
