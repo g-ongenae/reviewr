@@ -1,4 +1,4 @@
-import type { CreateRevisionInput, Document, SaveDraftInput } from '@reviewr/shared';
+import type { CreateDraftDocumentInput, CreateRevisionInput, Document, SaveDraftInput } from '@reviewr/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook } from '@testing-library/react';
@@ -35,12 +35,25 @@ let versions: { name: string | null; content: string }[];
 let unreachable: boolean;
 /** While set, every version request is refused for good (413, too large). */
 let refuseVersions: boolean;
-let calls: { method: string; path: string }[];
+/** Whether the document exists on the server: a page not created yet does not. */
+let exists: boolean;
+/** While set, the answer of the next version request is lost, although the server made the version. */
+let loseNextVersion: boolean;
+/** The revision each idempotency key saved, as the API records it. */
+let keys: Map<string, number>;
+let calls: { method: string; path: string; body: unknown }[];
 let queryClient: QueryClient;
 
 /** The API's rules for `PUT /documents/:id/draft` and `POST /documents/:id/revisions`. */
 const fakeApi = (method: string, path: string, body: unknown): Response => {
   if (unreachable) return reply(503, { statusCode: 503, message: 'Unavailable' });
+  if (method === 'POST' && path === '/documents' && !exists) {
+    const { id, content } = body as CreateDraftDocumentInput;
+    exists = true;
+    server = { ...server, id, revision: 0, content: '', draft: { content, draftVersion: 1, baseRevision: null } };
+    return reply(200, server);
+  }
+  if (!exists) return reply(404, { statusCode: 404, message: 'Not found' });
   const draft = server.draft ?? { content: server.content, draftVersion: 1, baseRevision: null };
   if (method === 'PUT' && path === '/documents/doc/draft') {
     const input = body as SaveDraftInput;
@@ -54,6 +67,8 @@ const fakeApi = (method: string, path: string, body: unknown): Response => {
   if (method === 'POST' && path === '/documents/doc/revisions') {
     if (refuseVersions) return reply(413, { statusCode: 413, message: 'Too large' });
     const input = body as CreateRevisionInput;
+    const saved = keys.get(input.idempotencyKey ?? '');
+    if (saved !== undefined) return reply(200, { ...server, savedRevision: saved });
     if (draft.draftVersion !== input.draftVersion) {
       return reply(409, { statusCode: 409, message: 'Conflict', code: 'draft_conflict', draft });
     }
@@ -63,6 +78,11 @@ const fakeApi = (method: string, path: string, body: unknown): Response => {
     versions.push({ name: input.name ?? null, content: draft.content });
     const revision = server.revision + 1;
     server = { ...server, revision, content: draft.content, draft: { ...draft, baseRevision: revision } };
+    keys.set(input.idempotencyKey ?? '', revision);
+    if (loseNextVersion) {
+      loseNextVersion = false;
+      return reply(503, { statusCode: 503, message: 'Unavailable' });
+    }
     return reply(200, { ...server, savedRevision: revision });
   }
   return reply(404, { statusCode: 404, message: 'Not found' });
@@ -81,7 +101,7 @@ const openEditor = (document: Document = server, create = false) =>
 /** Lets `ms` go by, and every answer that follows. */
 const elapse = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
 
-const versionRequests = () => calls.filter((call) => call.method === 'POST');
+const versionRequests = () => calls.filter((call) => call.method === 'POST' && call.path.endsWith('/revisions'));
 
 /** A version refused for good, then a later text saved as the draft: the machine is `saved`, the version held. */
 const holdOne = async () => {
@@ -113,6 +133,9 @@ beforeEach(() => {
   versions = [];
   unreachable = false;
   refuseVersions = false;
+  exists = true;
+  loseNextVersion = false;
+  keys = new Map();
   calls = [];
   queryClient = createQueryClient();
   queryClient.setDefaultOptions({ queries: { retry: false, staleTime: Infinity } });
@@ -124,8 +147,8 @@ beforeEach(() => {
       /^\/api/,
       '',
     );
-    calls.push({ method, path });
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
+    calls.push({ method, path, body });
     return Promise.resolve(fakeApi(method, path, body));
   });
 });
@@ -175,7 +198,8 @@ describe('the registry’s queue of versions', () => {
     const entry = entryOf(queryClient, 'doc');
     expect(entry).toBeDefined();
 
-    // The writer discards the document's texts: not the held version, which they were not shown.
+    // `discardAutosave` called directly on a live document: the registry keeps a held version the writer was not
+    // shown. This is not what the recovery page of a deleted document shows (it does not list held versions yet).
     discardAutosave(queryClient, 'doc');
     expect(entryOf(queryClient, 'doc')).toBe(entry);
 
@@ -227,7 +251,7 @@ describe('the registry’s queue of versions', () => {
     expect(unload()).toBe(false);
   });
 
-  it('loses the queue in a crash ("dispose all"): nothing is sent after it', async () => {
+  it('loses the queue in a crash ("dispose all"): abandoned between two retries, nothing is sent after it', async () => {
     unreachable = true;
     const editor = openEditor();
     act(() => {
@@ -243,10 +267,79 @@ describe('the registry’s queue of versions', () => {
     expect(calls).toEqual([]);
   });
 
-  it('queues nothing for a page whose document does not exist yet, nor without a machine', () => {
-    const page = openEditor(blankDocument('page'), true);
-    expect(queueVersion(queryClient, 'page', 'a first text')).toBe(false);
-    expect(page.result.current.versions).toEqual({ waiting: [], held: [] });
+  it('queues nothing for a page whose document does not exist yet, then queues on the same entry once created', async () => {
+    exists = false;
+    queryClient.removeQueries({ queryKey: queryKeys.document('doc') });
+    const page = openEditor(blankDocument('doc'), true);
+    act(() => page.result.current.autosave.autosave.edit('a first text'));
+    expect(queueVersion(queryClient, 'doc', 'a first text')).toBe(false);
     expect(queueVersion(queryClient, 'unknown', 'a text')).toBe(false);
+    expect(page.result.current.versions).toEqual({ waiting: [], held: [] });
+
+    // The autosave creates the document; the same machine can now queue, on head 0.
+    const entry = entryOf(queryClient, 'doc');
+    await elapse(1000);
+    expect(server.draft?.content).toBe('a first text');
+    expect(entryOf(queryClient, 'doc')).toBe(entry);
+    act(() => {
+      expect(queueVersion(queryClient, 'doc', 'a first text', 'First')).toBe(true);
+    });
+    await elapse(1000);
+    expect(versionRequests().map((call) => call.body)).toEqual([
+      expect.objectContaining({ name: 'First', baseRevision: null }),
+    ]);
+    expect(versions).toEqual([{ name: 'First', content: 'a first text' }]);
+    expect(server.revision).toBe(1);
+    expect(page.result.current.versions.waiting).toEqual([]);
+  });
+
+  it('sends a version request whose answer was lost again under the same key: one version', async () => {
+    const editor = openEditor();
+    loseNextVersion = true;
+    act(() => {
+      editor.result.current.autosave.autosave.edit('a version');
+      queueVersion(queryClient, 'doc', 'a version');
+    });
+    await elapse(30_000);
+    const requests = versionRequests().map((call) => call.body as CreateRevisionInput);
+    expect(requests).toHaveLength(2);
+    expect(requests[1]).toEqual(requests[0]);
+    expect(versions).toEqual([{ name: null, content: 'a version' }]);
+    expect(editor.result.current.versions).toEqual({ waiting: [], held: [] });
+  });
+
+  it('reads a version queued in an entry created after the reader mounted', async () => {
+    const reader = renderHook(() => useQueuedVersions('doc'), { wrapper });
+    expect(reader.result.current).toEqual({ waiting: [], held: [] });
+    unreachable = true;
+    openEditor();
+    act(() => {
+      queueVersion(queryClient, 'doc', 'queued after the reader');
+    });
+    await elapse();
+    expect(reader.result.current.waiting.map((version) => version.text)).toEqual(['queued after the reader']);
+  });
+
+  it('reads the new entry’s queue after the document’s entry was dropped and created again', async () => {
+    const reader = renderHook(() => useQueuedVersions('doc'), { wrapper });
+    await holdOne();
+    const first = entryOf(queryClient, 'doc');
+    const [held] = reader.result.current.held;
+    expect(held?.text).toBe('too large a version');
+    act(() => discardVersion(queryClient, 'doc', held?.id ?? ''));
+    await elapse();
+    expect(entryOf(queryClient, 'doc')).toBeUndefined();
+
+    unreachable = true;
+    openEditor();
+    expect(entryOf(queryClient, 'doc')).not.toBe(first);
+    act(() => {
+      queueVersion(queryClient, 'doc', 'in the new entry');
+    });
+    await elapse();
+    expect(reader.result.current).toEqual({
+      waiting: [expect.objectContaining({ text: 'in the new entry' })],
+      held: [],
+    });
   });
 });
