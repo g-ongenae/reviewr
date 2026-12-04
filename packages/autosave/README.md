@@ -51,7 +51,7 @@ import { createVersionQueue } from '@reviewr/autosave';
 
 const queue = createVersionQueue({
   saveDraft, // PUT /documents/:id/draft, answered as the machine's `save` is
-  createVersion, // POST /documents/:id/revisions: 'created' | 'conflict' | 'stale' | 'failed' | 'rejected'
+  createVersion, // POST /documents/:id/revisions: 'created' (with the draft answered) | 'conflict' | 'stale' | 'failed' | 'rejected'
   newKey: () => crypto.randomUUID(),
 });
 
@@ -68,8 +68,9 @@ What it guarantees:
 - each version holds the text and name given at the click, takes its idempotency key then, and is created in the order
   of the clicks: its text is saved as the draft, then that draft is made a version. One request is in flight at a time;
 - an unreachable server or a 5xx leaves the version, and the ones after it, waiting. A version request whose answer was
-  lost is sent again exactly as it was (same key, same body), so the server answers the revision it made, if any; a
-  draft save whose answer was lost is sent again on the same counter, which the server answers as saved;
+  lost is sent again exactly as it was (same key, same body), so the server answers the revision it made, if any, with
+  the draft as it is now: a draft holding another text than the version's or the one the run started from is a
+  conflict with that draft, the version counting as created; a draft save whose answer was lost is sent again on the same counter, which the server answers as saved;
 - no queued text is written over another device's draft: only the text the run started from (the caller vouches for it)
   is written over. A draft holding any other text, a later waiting version's included, holds every waiting version
   (`conflict`). A draft whose counter alone moved, still holding the version's text, is no conflict: the request is sent
@@ -97,16 +98,24 @@ Given `versions: { queue, head }`, the machine is that caller:
   head revision the last run confirmed, which moves when a version is created. While a version waits, the status is
   never `saved` and a `flush` does not settle as `saved`;
 - whatever the outcome, the draft and head a run confirmed become the base and head first. `conflict`: the machine is in
-  conflict with that draft, the local text stays, the queue has held its versions. `deleted`: rejected for good. A
-  version refused for good is held by the queue and the saves go on; a refused local text does not stop the versions;
-- a conflict or a deleted document met by the machine's own save or by `refresh` holds every waiting version
-  (`holdAll`) before the writer can resolve it, and a version queued in that state is held at once;
+  conflict with that draft, or with a newer one it read during the run, the local text stays, the queue has held its
+  versions; a refusal of the local text does not hide it. `deleted`: rejected for good. A version refused for good is
+  held by the queue and the saves go on; a refused local text does not stop the versions, and a `flush` made during a
+  run settles on the run's outcome;
+- a conflict met by the machine's own save or by a draft given to `refresh`, and a deleted document met by its own save,
+  hold every waiting version (`holdAll`) before the writer can resolve them, and a version queued in that state is held
+  at once. A read that finds the document gone cannot reach the machine: `refresh` only takes a draft;
 - a text whose write may have landed: after the machine's own draft save failed, it saves the draft again before it
-  runs the queue, which would take that text for another device's. After a failed run, the first waiting version's text
-  is the one whose write may have landed: a read or a 409 that brings it back is this machine's, not a conflict.
+  runs the queue, which would take that text for another device's. When the local text is a refused one, which is never
+  sent again, the base's text is sent on the base's counter instead: it lands, or its 409 says what the server holds.
+  After a failed run, the first waiting version's text is the one whose write may have landed: a read or a 409 that
+  brings it back is this machine's, not a conflict;
+- the decision to take a read as the new text reads the queue itself, so a listener of the queue called before the
+  machine's can hand it a read.
 
 Known limits: the head is only learned from the runs (a version made otherwise costs the next run one `stale` answer);
-the machine still remembers one such unknown text, the last.
+the machine still remembers one such unknown text, the last; a version whose request landed but whose answer was lost
+is held like the others when the machine then stops on another device's draft, so it can be in the history and held.
 
 ## Tests on Hermes
 
