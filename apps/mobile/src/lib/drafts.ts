@@ -1,6 +1,6 @@
 import { createAutosave, type Autosave, type Draft, type SaveResult } from '@reviewr/autosave';
 import { createReconcileSession, type ReconcileSession, type SessionApi, type Side } from '@reviewr/reconcile';
-import type { CreateRevisionInput, Document, DocumentDraft } from '@reviewr/shared';
+import type { CreateRevisionInput, Document, DocumentDraft, SavedVersion } from '@reviewr/shared';
 import { ApiError, conflictOf, isServerUnreachable } from '@reviewr/shared';
 import type { LocalCopy } from './localCopy';
 import { createTitleSaver, type TitleSaver } from './title';
@@ -41,6 +41,8 @@ export const toSaveResult = (error: unknown): SaveResult => {
 export const textMoved = new Error('The text changed while the version was being saved');
 
 export interface DraftsApi extends SessionApi {
+  /** With the revision that holds the text sent (`savedRevision`), as the API answers a request with a key. */
+  createRevision(id: string, input: CreateRevisionInput): Promise<SavedVersion>;
   renameDocument(id: string, title: string | null): Promise<Document>;
 }
 
@@ -101,7 +103,7 @@ export interface Drafts {
   /** Saves every document now (the app goes to the background). */
   flushAll(): void;
   /** Saves the draft, then makes it a version. Undefined when the draft could not be saved: the status says why. */
-  saveVersion(id: string, revision: number, name?: string): Promise<Document | undefined>;
+  saveVersion(id: string, revision: number, name?: string): Promise<SavedVersion | undefined>;
   /** In a draft conflict: keeps the other device's text as a version, then saves the local text. */
   keepMine(id: string): Promise<void>;
   /**
@@ -290,7 +292,7 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
     return state.status !== 'conflict' && !(state.status === 'rejected' && state.permanent);
   };
 
-  const saveVersion = async (id: string, revision: number, name?: string): Promise<Document | undefined> => {
+  const saveVersion = async (id: string, revision: number, name?: string): Promise<SavedVersion | undefined> => {
     const { autosave } = entryOf(id);
     const text = autosave.getSnapshot().content;
     if ((await autosave.flush()) !== 'saved') return undefined;
