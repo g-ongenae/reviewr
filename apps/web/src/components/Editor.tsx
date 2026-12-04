@@ -34,6 +34,7 @@ import { setUnsavedChanges } from '../unsavedChanges';
 import { useLastRevisionBaseline, useTodayBaseline } from '../useTodayBaseline';
 import { sameTextMoved, settleVersionRequest, versionRequest } from '../versionRequest';
 import { RevisionHistory } from './RevisionHistory';
+import { HeldVersions, waitingText } from './QueuedVersions';
 import { earlierTextLabel, HeldText, keptCopyLabel } from './TextRecovery';
 import { ChevronIcon, HistoryIcon, SaveIcon, TrashIcon } from './ToolbarIcons';
 import { useWritingStatsPanel, WritingStatsPanel, WritingStatsToggle } from './WritingStats';
@@ -48,8 +49,8 @@ interface Props {
   toolbarStart?: ReactNode;
 }
 
-/** What the toolbar says about the text: whether it is on the server, and whether it differs from the last version. */
-const statusText = (state: AutosaveState, revision: number, changedSinceVersion: boolean): string => {
+/** The text's state alone: whether it is on the server, and whether it differs from the last version. */
+const textStatus = (state: AutosaveState, revision: number, changedSinceVersion: boolean): string => {
   switch (state.status) {
     case 'unsaved':
       return 'Unsaved changes';
@@ -65,6 +66,18 @@ const statusText = (state: AutosaveState, revision: number, changedSinceVersion:
       if (revision === 0) return 'No version yet · draft saved';
       return changedSinceVersion ? `Draft saved · changed since revision ${revision}` : `Saved · revision ${revision}`;
   }
+};
+
+/**
+ * What the toolbar says about the text: whether it is on the server, and whether it differs from the last version.
+ * While versions wait for the server it says how many, after the text's state (never `saved` then); the writer's text,
+ * when it is the one the server confirmed, is not called unsaved for them.
+ */
+const statusText = (state: AutosaveState, revision: number, changedSinceVersion: boolean): string => {
+  const waiting = state.versions?.waiting ?? 0;
+  if (waiting === 0) return textStatus(state, revision, changedSinceVersion);
+  if (state.status === 'unsaved' && state.content === state.base.content) return waitingText(waiting);
+  return `${textStatus(state, revision, changedSinceVersion)} · ${waitingText(waiting)}`;
 };
 
 /** The title to send for what is typed, and to compare with the server's: null when blank (untitled). */
@@ -615,6 +628,8 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
             ))}
           </div>
         )}
+
+        <HeldVersions id={document.id} />
 
         {pages.length > 0 && (
           <div className="held-texts">

@@ -4,9 +4,10 @@ import type { ReactNode } from 'react';
 import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import { api, inlineError, queryKeys } from '../api';
 import type { Autosave, AutosaveState } from '../autosave/autosave';
-import { discardAutosave, newDocumentId, useKeptCopies } from '../autosave/useAutosave';
+import { discardAutosave, newDocumentId, useKeptCopies, useQueuedVersions } from '../autosave/useAutosave';
 import { writeDocument } from '../documentCache';
 import { existingSession, type SessionState, type Side } from '../reconcile/session';
+import { heldVersionLabel, holdReasonText } from './QueuedVersions';
 
 /** How a text a merge holds is labelled, after the side it came from. */
 export const earlierTextLabel = (side: Side): string =>
@@ -18,12 +19,14 @@ export const keptCopyLabel = 'Another copy kept on this device';
 interface HeldTextProps {
   label: string;
   text: string;
+  /** Said under the label: why the text is held, for instance. */
+  note?: string;
   /** Actions shown after "Copy". */
   children?: ReactNode;
 }
 
 /** A text the writer could lose, read-only, with its label and a way to copy it. */
-export const HeldText = ({ label, text, children }: HeldTextProps) => {
+export const HeldText = ({ label, text, note, children }: HeldTextProps) => {
   const field = useRef<HTMLTextAreaElement>(null);
   const [copied, setCopied] = useState(false);
   const copy = () => {
@@ -35,6 +38,7 @@ export const HeldText = ({ label, text, children }: HeldTextProps) => {
   return (
     <section className="held-text" aria-label={label}>
       <h3>{label}</h3>
+      {note !== undefined && <p className="held-text-note">{note}</p>}
       <textarea ref={field} readOnly value={text} aria-label={label} rows={4} />
       <div className="held-text-actions">
         <button type="button" onClick={copy}>
@@ -132,12 +136,21 @@ export const DeletedDocument = ({
   });
 
   const copies = useKeptCopies(id);
+  const { held } = useQueuedVersions(id);
   const texts = recoverableTexts(machine, sessionState, edited, copies);
-  if (texts.length === 0) return notFound;
+  if (texts.length === 0 && held.length === 0) return notFound;
 
+  /**
+   * Discards what the page shows: its texts, and the held versions it lists. A version held since this render is not
+   * shown yet, so it stays, with the document's texts: the page then shows what is left.
+   */
   const discard = () => {
     if (!window.confirm('Discard the copies this tab holds? This tab will no longer show them.')) return;
-    discardAutosave(queryClient, id);
+    discardAutosave(
+      queryClient,
+      id,
+      held.map((version) => version.id),
+    );
     onDiscarded();
   };
   const error = inlineError(create.error);
@@ -156,6 +169,18 @@ export const DeletedDocument = ({
           <HeldText key={text} label={label} text={text}>
             <button type="button" disabled={create.isPending} onClick={() => create.mutate(text)}>
               {create.isPending && create.variables === text ? 'Saving…' : 'Save as a new document'}
+            </button>
+          </HeldText>
+        ))}
+        {held.map((version) => (
+          <HeldText
+            key={version.id}
+            label={heldVersionLabel(version)}
+            note={holdReasonText(version.reason)}
+            text={version.text}
+          >
+            <button type="button" disabled={create.isPending} onClick={() => create.mutate(version.text)}>
+              {create.isPending && create.variables === version.text ? 'Saving…' : 'Save as a new document'}
             </button>
           </HeldText>
         ))}
