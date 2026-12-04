@@ -198,8 +198,8 @@ describe('the registry’s queue of versions', () => {
     const entry = entryOf(queryClient, 'doc');
     expect(entry).toBeDefined();
 
-    // `discardAutosave` called directly on a live document: the registry keeps a held version the writer was not
-    // shown. This is not what the recovery page of a deleted document shows (it does not list held versions yet).
+    // `discardAutosave` given no version: the registry keeps a held version the writer was not shown. The recovery page
+    // of a deleted document passes the versions it shows (see `QueuedVersions.spec.tsx`).
     discardAutosave(queryClient, 'doc');
     expect(entryOf(queryClient, 'doc')).toBe(entry);
 
