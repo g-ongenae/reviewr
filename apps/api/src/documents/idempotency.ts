@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { GoneException, UnprocessableEntityException } from '@nestjs/common';
+import { UnprocessableEntityException } from '@nestjs/common';
 import type { Document } from '@reviewr/shared';
 import { eq } from 'drizzle-orm';
 import type { Transaction } from '../database/database.js';
@@ -7,6 +7,7 @@ import { documentCreations, documents, revisionRequests } from '../database/sche
 import { toDocument } from './documents.mapper.js';
 import type { CreateDocumentBodyDto } from './dto/create-document-body.dto.js';
 import type { CreateRevisionDto } from './dto/create-revision.dto.js';
+import { documentDeleted } from './not-found.js';
 
 /*
  * Requests that can be sent again safely: a creation with a client-generated id (`DocumentsService.create`), and a
@@ -32,8 +33,8 @@ export const creationHash = (input: CreateDocumentBodyDto): string =>
  *
  * The insert of the record waits for a concurrent creation with the same id to commit or roll back, then either
  * inserts (the other one rolled back) or skips; the select after it, a new statement, sees the committed record.
- * Fails with 422 if the id was used with another body, and 410 if its document was deleted since: sending a
- * creation again never brings a deleted document back.
+ * Fails with 422 if the id was used with another body, and 410 `document_not_found` if its document was deleted
+ * since: sending a creation again never brings a deleted document back.
  *
  * An id the server chose (a record without hash, see the insert below, or one added by migration 0005 for the
  * documents that existed then) is never the same creation: 422 while its document exists, 410 once it is deleted.
@@ -68,7 +69,7 @@ export const reserveCreation = async (
     if (existing !== undefined) {
       throw new UnprocessableEntityException(`Document ${id} already exists`);
     }
-    throw new GoneException(`Document ${id} was deleted`);
+    throw documentDeleted(id);
   }
   if (creation?.requestHash !== requestHash) {
     throw new UnprocessableEntityException(`Document ${id} was already created with another body`);
@@ -76,7 +77,7 @@ export const reserveCreation = async (
 
   const [row] = await tx.select().from(documents).where(eq(documents.id, id));
   if (row === undefined) {
-    throw new GoneException(`Document ${id} was deleted`);
+    throw documentDeleted(id);
   }
 
   return toDocument(row);

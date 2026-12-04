@@ -147,6 +147,15 @@ export interface DocumentChangedBody extends ApiErrorBody {
 export type ConflictBody = DraftConflictBody | StaleRevisionBody | DocumentChangedBody;
 
 /**
+ * Body of the API saying that the document of a request does not exist: the 404 of every route of a document, and the
+ * 410 of a creation sent again once its document was deleted. A 404 without this code (an unknown route, a proxy, a
+ * missing revision of a document that exists) says nothing about the document.
+ */
+export interface DocumentNotFoundBody extends ApiErrorBody {
+  code: 'document_not_found';
+}
+
+/**
  * Payload of `POST /documents/:id/revisions`: save the server's draft as a new version.
  */
 export interface CreateRevisionInput {

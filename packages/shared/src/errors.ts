@@ -1,4 +1,4 @@
-import type { ApiErrorBody, ConflictBody, DocumentDraft } from './types.js';
+import type { ApiErrorBody, ConflictBody, DocumentDraft, DocumentNotFoundBody } from './types.js';
 import { ApiError } from './api-error.js';
 import { NetworkError } from './network-error.js';
 
@@ -7,6 +7,8 @@ const httpServiceUnavailable: number = 503;
 const httpGatewayTimeout: number = 504;
 const httpInternalServerError: number = 500;
 const httpConflict: number = 409;
+const httpNotFound: number = 404;
+const httpGone: number = 410;
 
 /**
  * Statuses a gateway (reverse proxy, load balancer) answers with when the API behind it is down or not responding.
@@ -112,3 +114,26 @@ const isConflictBody = (body: unknown): body is ConflictBody => {
  */
 export const conflictOf = (error: unknown): ConflictBody | undefined =>
   error instanceof ApiError && error.status === httpConflict && isConflictBody(error.body) ? error.body : undefined;
+
+/**
+ * Whether an error body carries the code of a document that does not exist.
+ */
+const isDocumentNotFoundBody = (body: unknown): body is DocumentNotFoundBody => {
+  if (typeof body !== 'object' || !body) {
+    return false;
+  }
+  const notFound: { code?: unknown } = body;
+
+  return notFound.code === 'document_not_found';
+};
+
+/**
+ * Whether an error is the API saying that the document does not exist: a 404, or the 410 of a creation sent again,
+ * with the code `document_not_found`. False for any 404 that is not the API speaking of the document: no body or one
+ * that is not JSON (a proxy), an unknown route, a missing revision of a document that exists, and an API too old to
+ * send the code.
+ */
+export const isDocumentNotFound = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  (error.status === httpNotFound || error.status === httpGone) &&
+  isDocumentNotFoundBody(error.body);

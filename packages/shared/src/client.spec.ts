@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from './api-error.js';
 import { ReviewrClient } from './client.js';
-import { conflictOf, isServerUnreachable } from './errors.js';
+import { conflictOf, isDocumentNotFound, isServerUnreachable } from './errors.js';
 import { NetworkError } from './network-error.js';
 import type {
   ConflictBody,
@@ -9,6 +9,7 @@ import type {
   CreateRevisionInput,
   Document,
   DocumentDraft,
+  DocumentNotFoundBody,
   DraftConflictBody,
   RevisionSummary,
   SavedVersion,
@@ -403,7 +404,10 @@ describe('ReviewrClient time limit', () => {
   });
 
   it('leaves a request answered in time untouched, and no timer behind', async () => {
-    const client = new ReviewrClient('http://api.test', vi.fn(async () => jsonResponse(200, serverDraft)));
+    const client = new ReviewrClient(
+      'http://api.test',
+      vi.fn(async () => jsonResponse(200, serverDraft)),
+    );
 
     await expect(client.saveDraft('id', { content: 'phone', draftVersion: 2 })).resolves.toEqual(serverDraft);
     expect(vi.getTimerCount()).toBe(0);
@@ -441,5 +445,45 @@ describe('ReviewrClient time limit', () => {
     expect(save.done).toBe(false);
     await vi.advanceTimersByTimeAsync(1000);
     expect(isServerUnreachable(save.error)).toBe(true);
+  });
+});
+
+describe('isDocumentNotFound', () => {
+  const notFound: DocumentNotFoundBody = {
+    statusCode: 404,
+    code: 'document_not_found',
+    message: 'Document id not found',
+  };
+  const html: ResponseInit = { status: 404, headers: { 'Content-Type': 'text/html' } };
+
+  /** What the client rejects with when the server gives `response`. */
+  const rejectionOf = async (response: Response): Promise<unknown> =>
+    new ReviewrClient(
+      'http://api.test',
+      vi.fn(async () => response),
+    )
+      .getDocument('id')
+      .catch((e: unknown) => e);
+
+  it.each([
+    ['a missing document', jsonResponse(404, notFound)],
+    ['a creation sent again after its deletion', jsonResponse(410, { ...notFound, statusCode: 410, error: 'Gone' })],
+  ])('is true for the answer of %s', async (_case: string, response: Response) => {
+    expect(isDocumentNotFound(await rejectionOf(response))).toBe(true);
+  });
+
+  it.each([
+    ['a proxy without a body', new Response(undefined, { status: 404 })],
+    ['a proxy with an HTML page', new Response('<html><body>404 Not Found</body></html>', html)],
+    ['an unknown route', jsonResponse(404, { statusCode: 404, message: 'Cannot GET /documents/id/x' })],
+    ['a missing revision', jsonResponse(404, { statusCode: 404, message: 'Revision 3 of document id not found' })],
+    // eslint-disable-next-line no-null/no-null -- a JSON null body
+    ['a JSON null', jsonResponse(404, null)],
+    ...[400, 409, 422, 500, 502].map((status: number) => [
+      `the code on a ${status}`,
+      jsonResponse(status, { ...notFound, statusCode: status }),
+    ]),
+  ] as [string, Response][])('is false for %s', async (_case: string, response: Response) => {
+    expect(isDocumentNotFound(await rejectionOf(response))).toBe(false);
   });
 });

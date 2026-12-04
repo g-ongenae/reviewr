@@ -52,6 +52,10 @@ const documentPath = (id: string): string => `/documents/${encodeURIComponent(id
 
 /**
  * Typed HTTP client for the Reviewr REST API.
+ *
+ * A request on a document that does not exist rejects with a 404 `ApiError` whose body is a `DocumentNotFoundBody`
+ * (read it with `isDocumentNotFound`); a creation sent again once its document was deleted, with a 410 of the same
+ * body. A 404 without that code (a proxy, an unknown route, a missing revision) does not say the document is gone.
  */
 export class ReviewrClient {
   private readonly root: string;
@@ -98,7 +102,7 @@ export class ReviewrClient {
    * Create a document. With `{ title, content }`, the content is its first revision and the draft starts equal to
    * it. With a `CreateDraftDocumentInput`, it has only a draft, and the call can be sent again with the same body
    * (it answers the same document): it rejects with a 422 `ApiError` if the `id` was used with another body, and
-   * a 410 if that document was deleted since.
+   * a 410 if that document was deleted since (read it with `isDocumentNotFound`, like the 404 of a missing document).
    */
   public async createDocument(input: CreateDocumentInput | CreateDraftDocumentInput): Promise<Document> {
     return this.request('POST', '/documents', input);
