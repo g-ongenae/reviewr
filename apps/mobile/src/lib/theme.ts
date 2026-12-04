@@ -13,6 +13,10 @@ const light = {
   muted: '#71717a',
   danger: '#dc2626',
   warning: '#fef3c7',
+  /** The merge screen's sides, as on the web: this device's changes on pink, the other device's on blue. */
+  mineTint: '#fce7f3',
+  theirs: '#2563eb',
+  theirsTint: '#dbeafe',
 };
 
 export type Theme = typeof light;
@@ -26,6 +30,9 @@ const dark: Theme = {
   text: '#f4f4f5',
   muted: '#a1a1aa',
   warning: '#422006',
+  mineTint: '#4a1d34',
+  theirs: '#60a5fa',
+  theirsTint: '#1e3a5f',
 };
 
 export const useTheme = (): Theme => (useColorScheme() === 'dark' ? dark : light);

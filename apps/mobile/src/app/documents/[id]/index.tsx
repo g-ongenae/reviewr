@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { router, Stack, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { MergeView, PendingMerge } from '@/components/MergeView';
 import { ToolbarActions, ToolbarButton } from '@/components/ToolbarButton';
 import { ChevronIcon, HistoryIcon, SaveIcon, StatsIcon, TrashIcon } from '@/components/ToolbarIcons';
 import { VersionNameInput } from '@/components/VersionNameInput';
@@ -15,6 +16,7 @@ import { draftsOf, fetchDocument, localCopyOf } from '@/lib/appDrafts';
 import { askToDelete, type SeenPair } from '@/lib/askToDelete';
 import { heldTexts, shownDocument, textMoved } from '@/lib/drafts';
 import type { LocalCopy } from '@/lib/localCopy';
+import { pendingMerge } from '@/lib/mergeScreen';
 import type { TitleState } from '@/lib/title';
 import { useTheme } from '@/lib/theme';
 import { createVersionName } from '@/lib/versionName';
@@ -84,17 +86,18 @@ const versionError = (error: unknown): string => {
   return `The version could not be saved${detail ? ` (${detail})` : ''}. Your text is saved as a draft: try again.`;
 };
 
-/** Why "Keep mine" did not save the text. */
-const stopText = (stop: Stop): string => {
+/** Why "Keep mine" or a merge did not save the text. */
+const stopText = (stop: Stop, merged: boolean): string => {
+  const yours = merged ? 'your merged text' : 'yours';
   switch (stop.reason) {
     case 'moved':
-      return 'The other device changed the text again, so yours was not saved.';
+      return `The other device changed the text again, so ${yours} was not saved.`;
     case 'failed': {
       const error = inlineError(stop.error);
-      return `Your text could not be saved${error ? ` (${error})` : ''}.`;
+      return `${merged ? 'Your merged text' : 'Your text'} could not be saved${error ? ` (${error})` : ''}.`;
     }
     case 'changed':
-      return 'Your text changed meanwhile, so it was not saved.';
+      return `Your text changed meanwhile, so ${yours} was not saved.`;
   }
 };
 
@@ -133,6 +136,16 @@ const Editor = ({ document }: { document: Document }) => {
   const baselines = useWritingBaselines(document, showStats);
   const copy = localCopyOf(queryClient);
   const copyFailure = useLocalCopyNotice(copy);
+
+  /**
+   * Whether the merge screen is open. It takes the place of the title and the text, so the text cannot change under
+   * it; once the conflict is resolved, the text comes back.
+   */
+  const [merging, setMerging] = useState(false);
+  if (merging && state.status !== 'conflict') setMerging(false);
+  /** The merged text of a merge that stopped, until it is retried or discarded. */
+  const pending = pendingMerge(sessionState, state);
+  const retryMerge = (text: string) => void drafts.merge(document.id, text);
 
   const [versionName] = useState(createVersionName);
   const nameField = useSyncExternalStore(versionName.subscribe, versionName.getSnapshot);
@@ -195,8 +208,8 @@ const Editor = ({ document }: { document: Document }) => {
       ? textStatus(state, document.revision, changedSinceVersion)
       : titleStatus(titleState);
 
-  /** What the notice above the text says, and whether it offers "Keep mine". */
-  let notice: { text: string; error?: boolean; keepMine?: boolean } | undefined;
+  /** What the notice above the text says, and whether it offers "Merge" and "Keep mine". */
+  let notice: { text: string; error?: boolean; merge?: boolean; keepMine?: boolean } | undefined;
   if (state.status === 'rejected') {
     notice = state.permanent
       ? {
@@ -205,15 +218,28 @@ const Editor = ({ document }: { document: Document }) => {
         }
       : { text: `The server refused this text (${describeError(state.error)}). Change it to save again.`, error: true };
   } else if (state.status === 'conflict') {
-    const { stop } = sessionState;
+    const { stop, result } = sessionState;
+    // A stopped merged text waits to be retried or discarded: "Keep mine" would replace it.
+    const actions = { merge: !merging, keepMine: !merging && pending === undefined };
     notice = busy
-      ? { text: 'Keeping the other device’s text as a version, then saving yours…' }
+      ? {
+          text:
+            result === content
+              ? 'Keeping the other device’s text as a version, then saving yours…'
+              : 'Keeping both texts as versions, then saving the merged text…',
+        }
       : stop !== undefined
-        ? { text: `${stopText(stop)} Your text is still here.`, error: stop.reason === 'failed', keepMine: true }
-        : {
-            text: 'This text was also changed on another device. “Keep mine” keeps the other text as a version in the history, then saves yours.',
-            keepMine: true,
-          };
+        ? {
+            text: `${stopText(stop, pending !== undefined)} Your text is still here.`,
+            error: stop.reason === 'failed',
+            ...actions,
+          }
+        : merging
+          ? undefined
+          : {
+              text: 'This text was also changed on another device. “Merge” lets you choose what to keep from both. “Keep mine” keeps the other text as a version in the history, then saves yours.',
+              ...actions,
+            };
   } else if (saveVersion.isError) {
     notice = { text: versionError(saveVersion.error), error: true };
   }
@@ -308,61 +334,98 @@ const Editor = ({ document }: { document: Document }) => {
       {notice !== undefined && (
         <View accessibilityRole="alert" style={[styles.notice, { backgroundColor: theme.warning }]}>
           <Text style={{ color: notice.error === true ? theme.danger : theme.text }}>{notice.text}</Text>
-          {notice.keepMine === true && (
-            <Pressable
-              style={[styles.noticeButton, { backgroundColor: theme.accent }]}
-              // Off while a delete is pending, as the text: a conflict a read brings then waits for the answer.
-              disabled={frozen}
-              onPress={() => void drafts.keepMine(document.id)}
-            >
-              <Text style={styles.noticeButtonLabel}>Keep mine</Text>
-            </Pressable>
+          {(notice.merge === true || notice.keepMine === true) && (
+            <View style={styles.noticeActions}>
+              {notice.merge === true && (
+                <Pressable
+                  style={[styles.noticeButton, { backgroundColor: theme.accent }]}
+                  disabled={frozen}
+                  onPress={() => setMerging(true)}
+                >
+                  <Text style={styles.noticeButtonLabel}>Merge</Text>
+                </Pressable>
+              )}
+              {notice.keepMine === true && (
+                <Pressable
+                  style={[styles.noticeButton, { backgroundColor: theme.accent }]}
+                  // Off while a delete is pending, as the text: a conflict a read brings then waits for the answer.
+                  disabled={frozen}
+                  onPress={() => void drafts.keepMine(document.id)}
+                >
+                  <Text style={styles.noticeButtonLabel}>Keep mine</Text>
+                </Pressable>
+              )}
+            </View>
           )}
         </View>
       )}
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {hidden.map(({ text, side, discardable }) => (
-          <View key={text} style={[styles.held, { borderColor: theme.border }]}>
-            <Text style={{ color: theme.muted }}>
-              {side === 'mine'
-                ? 'An earlier text of yours, in no version yet. “Keep mine” keeps it as a version.'
-                : 'The other device’s text. “Keep mine” keeps it as a version, then saves yours.'}
-              {discardable && ' Copy what you need if you discard it.'}
-            </Text>
-            <Text selectable style={{ color: theme.text }}>
-              {text}
-            </Text>
-            {discardable && (
-              <Pressable hitSlop={8} onPress={() => session.discardText(text)}>
-                <Text style={{ color: theme.danger }}>Discard</Text>
-              </Pressable>
-            )}
-          </View>
-        ))}
-        <TextInput
-          style={[styles.titleInput, { color: theme.text }]}
-          editable={!frozen}
-          placeholder={displayTitle({ title: undefined, createdAt: document.createdAt })}
-          placeholderTextColor={theme.muted}
-          value={titleState.value}
-          maxLength={titleMaxLength}
-          onChangeText={title.edit}
-          onBlur={title.blur}
+      {merging && state.status === 'conflict' ? (
+        <MergeView
+          base={state.base.content}
+          mine={content}
+          theirs={state.server.content}
+          busy={busy || frozen}
+          pending={
+            pending === undefined
+              ? undefined
+              : { text: pending, onRetry: () => retryMerge(pending), onDismiss: session.dismissResult }
+          }
+          onConfirm={(text) => retryMerge(text)}
+          onCancel={() => setMerging(false)}
         />
-        <TextInput
-          style={[styles.contentInput, { color: theme.text }]}
-          placeholder="Start writing…"
-          placeholderTextColor={theme.muted}
-          value={content}
-          maxLength={contentMaxLength}
-          // Read-only while "Keep mine" runs: it saves the text it was given.
-          editable={!busy && !frozen}
-          onChangeText={autosave.edit}
-          multiline
-          scrollEnabled={false}
-          textAlignVertical="top"
-        />
-      </ScrollView>
+      ) : (
+        <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+          {pending !== undefined && (
+            <PendingMerge
+              text={pending}
+              busy={busy || frozen}
+              onRetry={() => retryMerge(pending)}
+              onDismiss={session.dismissResult}
+            />
+          )}
+          {hidden.map(({ text, side, discardable }) => (
+            <View key={text} style={[styles.held, { borderColor: theme.border }]}>
+              <Text style={{ color: theme.muted }}>
+                {side === 'mine'
+                  ? 'An earlier text of yours, in no version yet. “Keep mine” keeps it as a version.'
+                  : 'The other device’s text. “Keep mine” keeps it as a version, then saves yours.'}
+                {discardable && ' Copy what you need if you discard it.'}
+              </Text>
+              <Text selectable style={{ color: theme.text }}>
+                {text}
+              </Text>
+              {discardable && (
+                <Pressable hitSlop={8} onPress={() => session.discardText(text)}>
+                  <Text style={{ color: theme.danger }}>Discard</Text>
+                </Pressable>
+              )}
+            </View>
+          ))}
+          <TextInput
+            style={[styles.titleInput, { color: theme.text }]}
+            editable={!frozen}
+            placeholder={displayTitle({ title: undefined, createdAt: document.createdAt })}
+            placeholderTextColor={theme.muted}
+            value={titleState.value}
+            maxLength={titleMaxLength}
+            onChangeText={title.edit}
+            onBlur={title.blur}
+          />
+          <TextInput
+            style={[styles.contentInput, { color: theme.text }]}
+            placeholder="Start writing…"
+            placeholderTextColor={theme.muted}
+            value={content}
+            maxLength={contentMaxLength}
+            // Read-only while "Keep mine" runs: it saves the text it was given.
+            editable={!busy && !frozen}
+            onChangeText={autosave.edit}
+            multiline
+            scrollEnabled={false}
+            textAlignVertical="top"
+          />
+        </ScrollView>
+      )}
     </View>
   );
 };
@@ -380,6 +443,7 @@ const styles = StyleSheet.create({
   versionName: { paddingHorizontal: 16, paddingVertical: 8, gap: 8 },
   notice: { paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
   noticeTitle: { fontWeight: '600' },
+  noticeActions: { flexDirection: 'row', gap: 10 },
   noticeButton: { alignSelf: 'flex-start', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 6 },
   noticeButtonLabel: { color: '#fff', fontWeight: '600' },
   scroll: { padding: 16, flexGrow: 1 },
