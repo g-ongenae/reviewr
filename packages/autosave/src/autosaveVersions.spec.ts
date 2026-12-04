@@ -578,7 +578,8 @@ describe('createAutosave with a version queue', () => {
   });
 
   describe('the re-save of the confirmed text after an unknown save, with a refused local text', () => {
-    beforeEach(async () => {
+    /** `Huge` refused, the save of `B` lost, then `Huge` again. Awaited by each test: Hermes runs synchronous hooks only. */
+    const refusedThenUnknown = async () => {
       api.server.tooLarge.add('Huge');
       autosave.edit('Huge');
       expect(await autosave.flush()).toBe('rejected');
@@ -586,9 +587,10 @@ describe('createAutosave with a version queue', () => {
       api.server.next = ['lost'];
       expect(await autosave.flush()).toBe('failed');
       autosave.edit('Huge');
-    });
+    };
 
     it("shows the conflict its 409 meets with another device's draft", async () => {
+      await refusedThenUnknown();
       api.elsewhere('Theirs');
       queue.enqueue('V');
       expect(await autosave.flush()).toBe('conflict');
@@ -597,6 +599,7 @@ describe('createAutosave with a version queue', () => {
     });
 
     it('settles no flush on the old refusal while it is out', async () => {
+      await refusedThenUnknown();
       queue.enqueue('V');
       const outcomes: string[] = [];
       api.server.arrives = (input) => {
@@ -613,6 +616,7 @@ describe('createAutosave with a version queue', () => {
     });
 
     it('stops, without sending it again, when the confirmed text itself is refused', async () => {
+      await refusedThenUnknown();
       api.server.tooLarge.add('Once');
       queue.enqueue('V');
       const sent = api.server.sent.length;
