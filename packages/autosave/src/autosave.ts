@@ -224,6 +224,28 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
    */
   const runsVersions = () =>
     waiting() > 0 && !inFlight && server === undefined && !uncertain && refusal?.permanent !== true;
+  /** A run of the queue is in flight. */
+  let running = false;
+  /** The draft save in flight is a fence (below). */
+  let fencing = false;
+  /**
+   * Whether the next write is a fence: versions wait behind a draft save of this machine whose outcome is unknown, and
+   * the local text is refused, so it cannot be sent again to settle it. The base's text is sent on the base's counter
+   * instead: it lands as a new counter, or its 409 says what the server holds.
+   */
+  const fences = () =>
+    uncertain &&
+    waiting() > 0 &&
+    !inFlight &&
+    server === undefined &&
+    refusal !== undefined &&
+    !refusal.permanent &&
+    isRefused(content);
+  /** What the next write is: a run of the queue, a fence, or the local text (undefined). */
+  const nextWrite = (): 'run' | 'fence' | undefined => {
+    if (runsVersions()) return 'run';
+    return fences() ? 'fence' : undefined;
+  };
 
   const computeState = (): AutosaveState => {
     const common: CommonState =
@@ -302,6 +324,11 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     }
   };
 
+  /** A refusal that is not permanent stops showing once the local text is no longer a refused one. */
+  const clearRefusal = () => {
+    if (rejected && refusal !== undefined && !refusal.permanent && !isRefused(content)) rejected = false;
+  };
+
   /**
    * Stopped on another device's draft or a deleted document: no waiting version may be written over what the writer
    * reconciles next. Outside a write only, so that a run decides for the versions it sends.
@@ -312,10 +339,11 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     else if (refusal?.permanent === true) queue?.holdAll('deleted');
   };
 
-  /** Sends the next write: a run of the queue, or the local text as the draft. */
-  const send = (run: boolean) => {
-    if (run && queue !== undefined) void runQueue(queue);
-    else void request({ content, draftVersion: base.draftVersion }, editSeq);
+  /** Sends the next write: a run of the queue, a fence, or the local text as the draft. */
+  const send = (write: 'run' | 'fence' | undefined) => {
+    fencing = write === 'fence';
+    if (write === 'run' && queue !== undefined) void runQueue(queue);
+    else void request({ content: fencing ? base.content : content, draftVersion: base.draftVersion }, editSeq);
   };
 
   /**
@@ -328,12 +356,12 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
   const advance = (mode: 'now' | 'debounce' | 'keep') => {
     if (disposed) return;
     if (!inFlight && server === undefined) reconcile();
-    if (rejected && refusal !== undefined && !refusal.permanent && !isRefused(content)) rejected = false;
+    clearRefusal();
     holdIfStopped();
-    // A refused local text does not stop the versions.
-    const run = runsVersions();
+    // A refused local text does not stop the versions, nor a run in flight.
+    const write = nextWrite();
 
-    if (rejected && !run) {
+    if (rejected && write === undefined && !running) {
       clearTimer();
       settleFlushes('rejected', true);
     } else if (server !== undefined) {
@@ -347,14 +375,14 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
       failures = 0;
       lastError = undefined;
       settleFlushes('saved', false);
-    } else if (!run && refusal !== undefined && (refusal.permanent || isRefused(content))) {
+    } else if (write === undefined && refusal !== undefined && (refusal.permanent || isRefused(content))) {
       clearTimer();
       rejected = true;
       settleFlushes('rejected', true);
     } else if (mode === 'now') {
       clearTimer();
       inFlight = true;
-      send(run);
+      send(write);
     } else if (mode === 'debounce' || timer === undefined) {
       // Also replaces a pending retry: a new edit retries earlier than the backoff would.
       schedule(debounceMs);
@@ -396,7 +424,8 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
       case 'failed':
         failures++;
         uncertain = true;
-        unknownText = sent.content;
+        // A fence sends the base's text, which is already this machine's: the text it settles stays the unknown one.
+        if (!fencing) unknownText = sent.content;
         lastError = result.error;
         settleFlushes('failed', true);
         schedule(retryDelayMs(failures));
@@ -417,7 +446,9 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
    * after a failure, so that the next request, a read and a 409 start from what the server holds.
    */
   const runQueue = async (versions: VersionQueue) => {
+    running = true;
     const result = await versions.run({ draft: base, head });
+    running = false;
     inFlight = false;
     if (disposed) return;
     base = result.confirmed.draft;
@@ -441,8 +472,13 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
         advance('keep');
         return;
       case 'conflict':
-        // The queue held its waiting versions; the local text stays.
-        server = result.server;
+        // The queue held its waiting versions; the local text stays, and a refusal of it no longer hides the conflict.
+        // A newer draft read during the run is the one to reconcile with.
+        server =
+          later !== undefined && later.draftVersion > result.server.draftVersion && later.content !== content
+            ? later
+            : result.server;
+        rejected = false;
         advance('now');
         return;
       case 'deleted':
@@ -497,7 +533,8 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
 
     refresh(confirmed, keepText = false) {
       if (disposed || confirmed.draftVersion <= base.draftVersion) return;
-      if (!keepText && snapshot.status === 'saved' && later === undefined) {
+      // The state as it is now, not the snapshot: a listener of the queue called before the machine's may be calling.
+      if (!keepText && computeState().status === 'saved' && later === undefined) {
         // No local edits, nothing pending: the newer draft simply replaces the text.
         base = confirmed;
         content = confirmed.content;

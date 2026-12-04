@@ -31,13 +31,15 @@ const fakeApi = () => {
     inFlight = true;
     server.sent.push(input);
     await Promise.resolve();
-    inFlight = false;
+    // Still in flight while another device or the writer acts: a request they start then overlaps this one.
     server.arrives(input);
     const mode = server.next.shift() ?? (server.down ? 'down' : 'up');
     if (mode === 'down') {
+      inFlight = false;
       throw new Error('unreachable');
     }
     const answer = apply();
+    inFlight = false;
     if (mode === 'lost') {
       throw new Error('answer lost');
     }
@@ -73,10 +75,18 @@ const fakeApi = () => {
       const body = JSON.stringify([input.draftVersion, input.baseRevision, input.name ?? '']);
       const recorded = server.keys.get(input.idempotencyKey);
       if (recorded !== undefined) {
-        return { kind: 'created', revision: recorded.revision, head: head() };
+        if (recorded.body !== body) {
+          return { kind: 'rejected', error: '422', permanent: false };
+        }
+
+        return { kind: 'created', revision: recorded.revision, head: head(), draft: { ...server.draft } };
       }
       if (server.draft.draftVersion !== input.draftVersion) {
         return { kind: 'conflict', server: { ...server.draft } };
+      }
+      if (head() === 0 && server.draft.content === '') {
+        // An empty draft on a document without a revision: a no-op, and no key recorded.
+        return { kind: 'created', head: 0, draft: { ...server.draft } };
       }
       if (server.draft.content !== server.revisions[head() - 1]?.text) {
         if (head() !== input.baseRevision) {
@@ -86,7 +96,7 @@ const fakeApi = () => {
       }
       server.keys.set(input.idempotencyKey, { body, revision: head() });
 
-      return { kind: 'created', revision: head(), head: head() };
+      return { kind: 'created', revision: head(), head: head(), draft: { ...server.draft } };
     });
 
   /** Another device saves `content` as the draft. */
@@ -342,5 +352,164 @@ describe('createAutosave with a version queue', () => {
 
     expect(texts()).toEqual(['Once', 'One']);
     expect(autosave.getSnapshot()).toMatchObject({ status: 'rejected', content: 'Huge', versions: { waiting: 0 } });
+  });
+
+  it("takes the draft a replayed version request answers: another device's is a conflict, never saved", async () => {
+    autosave.edit('V');
+    queue.enqueue('V');
+    // The version is created, its answer lost; another device then writes the draft.
+    api.server.next = ['up', 'lost'];
+    expect(await autosave.flush()).toBe('failed');
+    api.elsewhere('Theirs');
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(texts()).toEqual(['Once', 'V']);
+    expect(api.server.draft).toEqual({ content: 'Theirs', draftVersion: 3 });
+    expect(autosave.getSnapshot()).toMatchObject({
+      status: 'conflict',
+      content: 'V',
+      server: { content: 'Theirs', draftVersion: 3 },
+      versions: { waiting: 0, head: 2 },
+    });
+    expect(states.some((state) => state.status === 'saved' && state.content === 'V')).toBe(false);
+  });
+
+  it('takes the counter a replayed version request answers when the draft still holds its text', async () => {
+    autosave.edit('V');
+    queue.enqueue('V');
+    api.server.next = ['up', 'lost'];
+    expect(await autosave.flush()).toBe('failed');
+    api.elsewhere('V');
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'saved', base: { content: 'V', draftVersion: 3 } });
+    expect(texts()).toEqual(['Once', 'V']);
+  });
+
+  it('settles an unknown draft save without sending a refused text again, then runs the versions', async () => {
+    api.server.tooLarge.add('Huge');
+    autosave.edit('Huge');
+    expect(await autosave.flush()).toBe('rejected');
+    autosave.edit('B');
+    api.server.next = ['lost'];
+    expect(await autosave.flush()).toBe('failed');
+    autosave.edit('Huge');
+    queue.enqueue('V');
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(texts()).toEqual(['Once', 'V']);
+    expect(api.server.sent.filter((input) => !isVersionRequest(input) && input.content === 'Huge')).toHaveLength(1);
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'rejected', content: 'Huge', versions: { waiting: 0 } });
+  });
+
+  it('reads the queue itself when a listener before it hands a read to the machine', async () => {
+    autosave.dispose();
+    queue = createVersionQueue({ saveDraft: api.saveDraft, createVersion: api.createVersion, newKey: () => 'key' });
+    let read: Draft | undefined;
+    queue.subscribe(() => {
+      if (read !== undefined) {autosave.refresh(read);}
+    });
+    autosave = createAutosave({
+      base: { content: 'Once', draftVersion: 1 },
+      save: api.saveDraft,
+      debounceMs: 500,
+      versions: { queue, head: 1 },
+    });
+    api.elsewhere('Theirs');
+    read = { content: 'Theirs', draftVersion: 2 };
+    queue.enqueue('V');
+    read = undefined;
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'conflict', content: 'Once', server: { content: 'Theirs', draftVersion: 2 } });
+    expect(queue.getSnapshot().held).toMatchObject([{ text: 'V', reason: 'conflict' }]);
+    expect(api.server.draft.content).toBe('Theirs');
+  });
+
+  it("shows a conflict the run met while the local text is refused, and settles a flush on the run's outcome", async () => {
+    api.server.tooLarge.add('Huge');
+    autosave.edit('Huge');
+    expect(await autosave.flush()).toBe('rejected');
+    queue.enqueue('V');
+    let atSettle: string[] = [];
+    const first = autosave.flush().then((outcome) => {
+      atSettle = texts();
+
+      return outcome;
+    });
+    expect(await first).toBe('rejected');
+    expect(atSettle).toEqual(['Once', 'V']);
+
+    queue.enqueue('W');
+    api.elsewhere('Theirs');
+    expect(await autosave.flush()).toBe('conflict');
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'conflict', content: 'Huge' });
+    expect(queue.getSnapshot().held).toMatchObject([{ text: 'W', reason: 'conflict' }]);
+  });
+
+  it('shows the newest draft it knows when the run meets a conflict', async () => {
+    autosave.edit('V');
+    queue.enqueue('V');
+    api.elsewhere('Theirs');
+    api.server.arrives = (input) => {
+      if (!isVersionRequest(input)) {autosave.refresh({ content: 'Newer', draftVersion: 3 });}
+    };
+    expect(await autosave.flush()).toBe('conflict');
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'conflict', server: { content: 'Newer', draftVersion: 3 } });
+  });
+
+  it('creates a version queued during a run, and one queued during the backoff, in order', async () => {
+    api.server.arrives = (input) => {
+      if (isVersionRequest(input) && queue.getSnapshot().waiting.length === 1 && texts().length === 1) {
+        autosave.edit('W');
+        queue.enqueue('W');
+      }
+    };
+    autosave.edit('V');
+    queue.enqueue('V');
+    expect(await autosave.flush()).toBe('saved');
+    expect(texts()).toEqual(['Once', 'V', 'W']);
+
+    api.server.arrives = () => undefined;
+    api.server.down = true;
+    autosave.edit('X');
+    queue.enqueue('X');
+    expect(await autosave.flush()).toBe('failed');
+    const sent = api.server.sent.length;
+    autosave.edit('Y');
+    queue.enqueue('Y');
+    api.server.down = false;
+    // The edit replaces the retry by the debounce, as without a queue; the version waits for it.
+    await vi.advanceTimersByTimeAsync(499);
+    expect(api.server.sent).toHaveLength(sent);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(texts()).toEqual(['Once', 'V', 'W', 'X', 'Y']);
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'saved', content: 'Y' });
+  });
+
+  it('stops on a read of another draft after a lost version request, without writing over it', async () => {
+    autosave.edit('V');
+    queue.enqueue('V');
+    api.server.next = ['up', 'lost'];
+    expect(await autosave.flush()).toBe('failed');
+    api.elsewhere('Theirs');
+    autosave.refresh({ content: 'Theirs', draftVersion: 3 });
+
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'conflict', content: 'V' });
+    // Created before its answer was lost, it is held all the same: kept to copy or discard, never sent again.
+    expect(queue.getSnapshot().held).toMatchObject([{ text: 'V', reason: 'conflict' }]);
+    expect(texts()).toEqual(['Once', 'V']);
+    expect(api.server.draft.content).toBe('Theirs');
+  });
+
+  it('goes on after a version refused for good', async () => {
+    api.server.tooLarge.add('Huge');
+    queue.enqueue('Huge');
+    autosave.edit('V');
+    queue.enqueue('V');
+    expect(await autosave.flush()).toBe('saved');
+    expect(texts()).toEqual(['Once', 'V']);
+    expect(queue.getSnapshot().held).toMatchObject([{ text: 'Huge', reason: 'refused' }]);
   });
 });
