@@ -512,4 +512,132 @@ describe('createAutosave with a version queue', () => {
     expect(texts()).toEqual(['Once', 'V']);
     expect(queue.getSnapshot().held).toMatchObject([{ text: 'Huge', reason: 'refused' }]);
   });
+
+  it("takes a replay answering the text it started from, on a newer counter, as this device's draft", async () => {
+    autosave.edit('V');
+    queue.enqueue('V');
+    autosave.edit('Latest');
+    api.server.next = ['up', 'lost'];
+    expect(await autosave.flush()).toBe('failed');
+    const sent = api.server.sent.length;
+    // Another device writes its text, then puts back the text the run will start from.
+    api.elsewhere('Theirs');
+    api.elsewhere('V');
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(texts()).toEqual(['Once', 'V']);
+    expect(api.server.sent.slice(sent)).toMatchObject([
+      { idempotencyKey: 'key-1' },
+      { content: 'Latest', draftVersion: 4 },
+    ]);
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'saved', base: { content: 'Latest', draftVersion: 5 } });
+  });
+
+  describe('a listener of the queue called before the machine', () => {
+    let listener: () => void;
+
+    beforeEach(() => {
+      autosave.dispose();
+      queue = createVersionQueue({ saveDraft: api.saveDraft, createVersion: api.createVersion, newKey: () => 'key' });
+      listener = () => undefined;
+      queue.subscribe(() => listener());
+      autosave = createAutosave({
+        base: { content: 'Once', draftVersion: 1 },
+        save: api.saveDraft,
+        debounceMs: 500,
+        versions: { queue, head: 1 },
+      });
+      states = [autosave.getSnapshot()];
+      autosave.subscribe(() => states.push(autosave.getSnapshot()));
+    });
+
+    it('holds a version queued in a conflict before a resolve it calls clears it', async () => {
+      api.elsewhere('Theirs');
+      autosave.edit('Mine');
+      expect(await autosave.flush()).toBe('conflict');
+      listener = () => {
+        listener = () => undefined;
+        autosave.resolve('Merged', { content: 'Theirs', draftVersion: 2 });
+      };
+      queue.enqueue('V');
+
+      expect(await autosave.flush()).toBe('saved');
+      expect(queue.getSnapshot().held).toMatchObject([{ text: 'V', reason: 'conflict' }]);
+      expect(api.server.sent.filter((input) => !isVersionRequest(input) && input.content === 'V')).toEqual([]);
+      expect(texts()).toEqual(['Once']);
+      expect(api.server.draft.content).toBe('Merged');
+    });
+
+    it('never reads saved with a version just queued', () => {
+      const read: AutosaveState[] = [];
+      listener = () => read.push(autosave.getSnapshot());
+      queue.enqueue('V');
+
+      expect(read[0]).toMatchObject({ status: 'unsaved', versions: { waiting: 1 } });
+    });
+  });
+
+  describe('the re-save of the confirmed text after an unknown save, with a refused local text', () => {
+    beforeEach(async () => {
+      api.server.tooLarge.add('Huge');
+      autosave.edit('Huge');
+      expect(await autosave.flush()).toBe('rejected');
+      autosave.edit('B');
+      api.server.next = ['lost'];
+      expect(await autosave.flush()).toBe('failed');
+      autosave.edit('Huge');
+    });
+
+    it("shows the conflict its 409 meets with another device's draft", async () => {
+      api.elsewhere('Theirs');
+      queue.enqueue('V');
+      expect(await autosave.flush()).toBe('conflict');
+      expect(autosave.getSnapshot()).toMatchObject({ status: 'conflict', server: { content: 'Theirs' } });
+      expect(queue.getSnapshot().held).toMatchObject([{ text: 'V', reason: 'conflict' }]);
+    });
+
+    it('settles no flush on the old refusal while it is out', async () => {
+      queue.enqueue('V');
+      const outcomes: string[] = [];
+      api.server.arrives = (input) => {
+        if (!isVersionRequest(input) && input.content === 'Once') {
+          void autosave.flush().then((outcome) => outcomes.push(`second ${outcome}, ${texts().length}`));
+        }
+      };
+      const first = await autosave.flush();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(first).toBe('rejected');
+      expect(outcomes).toEqual(['second rejected, 2']);
+      expect(texts()).toEqual(['Once', 'V']);
+    });
+
+    it('stops, without sending it again, when the confirmed text itself is refused', async () => {
+      api.server.tooLarge.add('Once');
+      queue.enqueue('V');
+      const sent = api.server.sent.length;
+      expect(await autosave.flush()).toBe('rejected');
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(api.server.sent.slice(sent)).toEqual([{ content: 'Once', draftVersion: 1 }]);
+      expect(queue.getSnapshot().waiting).toHaveLength(1);
+    });
+  });
+
+  it("drops a run's conflict when a newer read holds the local text", async () => {
+    autosave.edit('V');
+    queue.enqueue('V');
+    autosave.edit('Mine');
+    api.elsewhere('Theirs');
+    api.server.arrives = (input) => {
+      if (!isVersionRequest(input) && input.content === 'V') {
+        api.elsewhere('Mine');
+        autosave.refresh({ content: 'Mine', draftVersion: 3 });
+      }
+    };
+
+    expect(await autosave.flush()).toBe('saved');
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'saved', base: { content: 'Mine', draftVersion: 3 } });
+    expect(queue.getSnapshot().held).toMatchObject([{ text: 'V', reason: 'conflict' }]);
+  });
 });
