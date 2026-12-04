@@ -1,6 +1,6 @@
 import type { Document, DocumentDraft } from '@reviewr/shared';
 import type { QueryClient } from '@tanstack/react-query';
-import { createDrafts, draftOf, isGone, type Drafts, type DraftsOptions } from './drafts';
+import { createDrafts, draftOf, type Drafts, type DraftsOptions } from './drafts';
 import type { LocalBuffer } from './localBuffer';
 import { createLocalCopy, type LocalCopy } from './localCopy';
 import { queryKeys } from './queryKeys';
@@ -111,18 +111,7 @@ export const createAppDrafts = (
 
   const fetchDocument = async (id: string): Promise<Document> => {
     const started = ++requests;
-    const document = await restoreKept(id, async () => {
-      try {
-        const read = settle(await options.api.getDocument(id));
-        // The document is there: an earlier 404 (a proxy's, say) did not say it was deleted.
-        drafts.markFound(id);
-        return read;
-      } catch (error) {
-        // Deleted elsewhere: the texts the phone still holds for it are listed, the kept ones too (see `heldTexts`).
-        if (isGone(error)) drafts.markGone(id);
-        throw error;
-      }
-    });
+    const document = await restoreKept(id, async () => settle(await options.api.getDocument(id)));
     const rename = renamed.get(id);
     return rename !== undefined && rename.at > started ? { ...document, title: rename.title } : document;
   };

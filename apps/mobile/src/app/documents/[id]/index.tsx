@@ -14,7 +14,7 @@ import { WritingStatsPanel } from '@/components/WritingStats';
 import { api, inlineError, queryKeys } from '@/lib/api';
 import { draftsOf, fetchDocument, localCopyOf } from '@/lib/appDrafts';
 import { askToDelete, type SeenPair } from '@/lib/askToDelete';
-import { heldTexts, isGone, shownDocument, textMoved, type HiddenText } from '@/lib/drafts';
+import { heldTexts, shownDocument, textMoved } from '@/lib/drafts';
 import type { LocalCopy } from '@/lib/localCopy';
 import { pendingMerge } from '@/lib/mergeScreen';
 import type { TitleState } from '@/lib/title';
@@ -101,27 +101,6 @@ const stopText = (stop: Stop, merged: boolean): string => {
   }
 };
 
-/** What a text listed above the editor is, and what the writer can do with it. */
-const heldLabel = ({ text, side, discardable }: HiddenText, gone: boolean, theirs: string | undefined): string => {
-  const what =
-    side === 'merged'
-      ? 'Your merged text, not saved.'
-      : side === 'mine'
-        ? gone
-          ? 'An earlier text of yours.'
-          : 'An earlier text of yours, in no version yet. “Keep mine” keeps it as a version.'
-        : text !== theirs
-          ? gone
-            ? 'An earlier text from the other device.'
-            : 'An earlier text from the other device, in no version yet. “Keep mine” keeps it as a version.'
-          : gone
-            ? 'The other device’s text.'
-            : 'The other device’s text. “Keep mine” keeps it as a version, then saves yours.';
-  // Once the document is gone, its versions went with it: this phone holds the only copy.
-  const copy = gone ? ' This phone holds the only copy: copy what you need.' : '';
-  return `${what}${copy}${discardable && !gone ? ' Copy what you need if you discard it.' : ''}`;
-};
-
 const noCopy = { subscribe: () => () => undefined, failure: () => undefined, dismissed: () => true };
 
 /**
@@ -152,13 +131,8 @@ const Editor = ({ document }: { document: Document }) => {
   const { content } = state;
   const changedSinceVersion = content !== document.content;
   const busy = sessionState.running;
-  /**
-   * Whether a read or a request answered that the document was deleted elsewhere: nothing can be saved or merged any
-   * more. Its own store, as the read that finds it may change nothing else this screen hears.
-   */
-  const { gone } = useSyncExternalStore(entry.recovery.subscribe, entry.recovery.getSnapshot);
   /** The other device's text of a conflict and the texts "Keep mine" holds: none is in the text field. */
-  const hidden = heldTexts(entry);
+  const hidden = heldTexts({ session, autosave });
   const [showStats, toggleStats] = useWritingStatsPanel();
   const baselines = useWritingBaselines(document, showStats);
   const copy = localCopyOf(queryClient);
@@ -169,10 +143,9 @@ const Editor = ({ document }: { document: Document }) => {
    * it; once the conflict is resolved, the text comes back.
    */
   const [merging, setMerging] = useState(false);
-  // Not on a deletion: the screen may hold a hand edit found nowhere else, and stays, frozen, until the writer closes it.
   if (merging && state.status !== 'conflict') setMerging(false);
   /** The merged text of a merge that stopped, until it is retried or discarded. */
-  const pending = pendingMerge(sessionState, state, { action: entry.action, gone });
+  const pending = pendingMerge(sessionState, state, entry.action);
   const pendingReason =
     sessionState.stop === undefined ? 'Your merged text was not saved.' : stopText(sessionState.stop, true);
   const retryMerge = (text: string) => void drafts.merge(document.id, text);
@@ -200,8 +173,6 @@ const Editor = ({ document }: { document: Document }) => {
       router.back();
     },
     onError: (error) => {
-      // Deleted elsewhere meanwhile: a definitive answer, which the notice and the list of texts then show.
-      if (isGone(error)) return drafts.markGone(document.id);
       const message = inlineError(error);
       if (message !== undefined) Alert.alert('Could not delete', message);
       // Changed elsewhere: read it again. A newer draft goes to the autosave, which never replaces unsaved text with it.
@@ -232,33 +203,27 @@ const Editor = ({ document }: { document: Document }) => {
     !saveVersion.isPending &&
     !busy &&
     state.status !== 'conflict' &&
-    state.status !== 'rejected' &&
-    !gone;
+    state.status !== 'rejected';
   const saved = state.status === 'saved' && titleState.status === 'saved' && !saveVersion.isPending;
-  const status = gone
-    ? 'Not saved · deleted elsewhere'
-    : saveVersion.isPending
-      ? 'Saving version…'
-      : state.status !== 'saved' || titleState.status === 'saved'
-        ? textStatus(state, document.revision, changedSinceVersion)
-        : titleStatus(titleState);
+  const status = saveVersion.isPending
+    ? 'Saving version…'
+    : state.status !== 'saved' || titleState.status === 'saved'
+      ? textStatus(state, document.revision, changedSinceVersion)
+      : titleStatus(titleState);
 
   /** What the notice above the text says, and whether it offers "Merge" and "Keep mine". */
   let notice: { text: string; error?: boolean; merge?: boolean; keepMine?: boolean } | undefined;
   if (merging) {
-    // The merge screen says what happens there: its footer while saving, the merged text's card after a stop, its
-    // banner on a deletion. Nothing else, not an earlier "Save version" error.
+    // The merge screen says what happens there: its footer while saving, the merged text's card after a stop.
+    // Nothing else, not an earlier "Save version" error.
     notice = undefined;
-  } else if (gone || (state.status === 'rejected' && state.permanent)) {
-    notice = {
-      text: 'This document was deleted elsewhere: your text is no longer saved. Copy it before leaving.',
-      error: true,
-    };
   } else if (state.status === 'rejected') {
-    notice = {
-      text: `The server refused this text (${describeError(state.error)}). Change it to save again.`,
-      error: true,
-    };
+    notice = state.permanent
+      ? {
+          text: 'This document was deleted elsewhere: your text is no longer saved. Copy it before leaving.',
+          error: true,
+        }
+      : { text: `The server refused this text (${describeError(state.error)}). Change it to save again.`, error: true };
   } else if (state.status === 'conflict') {
     const { stop } = sessionState;
     const merged = entry.action === 'merge';
@@ -415,7 +380,6 @@ const Editor = ({ document }: { document: Document }) => {
           mine={content}
           theirs={state.server.content}
           busy={busy || frozen}
-          gone={gone}
           pending={
             pending === undefined
               ? undefined
@@ -440,26 +404,19 @@ const Editor = ({ document }: { document: Document }) => {
               onDismiss={session.dismissResult}
             />
           )}
-          {hidden.map((held) => (
-            <View key={held.text} style={[styles.held, { borderColor: theme.border }]}>
+          {hidden.map(({ text, side, discardable }) => (
+            <View key={text} style={[styles.held, { borderColor: theme.border }]}>
               <Text style={{ color: theme.muted }}>
-                {heldLabel(held, gone, state.status === 'conflict' ? state.server.content : undefined)}
+                {side === 'mine'
+                  ? 'An earlier text of yours, in no version yet. “Keep mine” keeps it as a version.'
+                  : 'The other device’s text. “Keep mine” keeps it as a version, then saves yours.'}
+                {discardable && ' Copy what you need if you discard it.'}
               </Text>
               <Text selectable style={{ color: theme.text }}>
-                {held.text}
+                {text}
               </Text>
-              {held.discardable && (
-                <Pressable
-                  accessibilityRole="button"
-                  hitSlop={8}
-                  onPress={() =>
-                    gone
-                      ? entry.recovery.discard(held.text)
-                      : held.side === 'merged'
-                        ? session.dismissResult()
-                        : session.discardText(held.text)
-                  }
-                >
+              {discardable && (
+                <Pressable accessibilityRole="button" hitSlop={8} onPress={() => session.discardText(text)}>
                   <Text style={{ color: theme.danger }}>Discard</Text>
                 </Pressable>
               )}

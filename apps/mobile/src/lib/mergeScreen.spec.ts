@@ -79,13 +79,6 @@ describe('conflictCard', () => {
     expect(conflictCard(state, 0, { busy: true, pending: false })?.editable).toBe(false);
   });
 
-  it('freezes everything, and offers no Confirm, once the document is deleted elsewhere', () => {
-    const state = resolveConflict(createReconciliation(base, mine, theirs), 0, { edit: 'carpet' });
-    const gone = { busy: false, pending: false, gone: true };
-    expect(conflictCard(state, 0, gone)).toMatchObject({ editable: false, edit: { value: 'carpet' } });
-    expect(mergeFooter(state, gone)).toEqual({ status: 'Deleted elsewhere: nothing can be saved.' });
-  });
-
   it('keeps its key when a recompute removes a conflict before it, so no card is reused for another passage', () => {
     const two = 'The cat sat on the mat by the door.';
     const mineTwo = 'The dog sat on the rug by the door.';
@@ -167,19 +160,14 @@ describe('paragraphs', () => {
 describe('pendingMerge', () => {
   const machine = { status: 'conflict', content: 'mine' } as AutosaveState;
   const session = (state: Partial<SessionState>): SessionState => ({ running: false, texts: [], ...state });
-  const merged = { action: 'merge', gone: false } as const;
 
   it('is the result of a stopped merge, by the action that ran, whatever the text in the field', () => {
-    expect(pendingMerge(session({ result: 'merged' }), machine, merged)).toBe('merged');
+    expect(pendingMerge(session({ result: 'merged' }), machine, 'merge')).toBe('merged');
     // A merge can equal the text in the field: still a merged text to retry or discard.
-    expect(pendingMerge(session({ result: 'mine' }), machine, merged)).toBe('mine');
+    expect(pendingMerge(session({ result: 'mine' }), machine, 'merge')).toBe('mine');
     // A stopped "Keep mine" whose text the writer changed since is still a "Keep mine".
-    expect(pendingMerge(session({ result: 'earlier' }), machine, { action: 'keepMine', gone: false })).toBeUndefined();
-    expect(pendingMerge(session({ result: 'merged', running: true }), machine, merged)).toBeUndefined();
-    expect(pendingMerge(session({}), machine, merged)).toBeUndefined();
-  });
-
-  it('is nothing to retry once the document is gone: the merged text is listed with the others', () => {
-    expect(pendingMerge(session({ result: 'merged' }), machine, { action: 'merge', gone: true })).toBeUndefined();
+    expect(pendingMerge(session({ result: 'earlier' }), machine, 'keepMine')).toBeUndefined();
+    expect(pendingMerge(session({ result: 'merged', running: true }), machine, 'merge')).toBeUndefined();
+    expect(pendingMerge(session({}), machine, 'merge')).toBeUndefined();
   });
 });
