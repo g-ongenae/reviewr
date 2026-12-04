@@ -219,6 +219,18 @@ const holdsVersions = (entry: Entry): boolean => {
  */
 const registries = new WeakMap<QueryClient, Map<string, Entry>>();
 
+/** Told after an entry of the registry appears, goes or is replaced (see `useQueuedVersions`). */
+const entryListeners = new Set<() => void>();
+
+/**
+ * The entries changed. Told in a microtask: an entry is created while an editor renders, when no other component may be
+ * updated; a reader reads the registry itself, so a late notification shows nothing stale for long.
+ */
+const notifyEntries = () =>
+  queueMicrotask(() => {
+    for (const listener of [...entryListeners]) listener();
+  });
+
 const registryOf = (queryClient: QueryClient): Map<string, Entry> => {
   let registry = registries.get(queryClient);
   if (registry === undefined) {
@@ -442,6 +454,7 @@ const entryFor = (
   };
   machine.subscribe(mirror);
   registry.set(id, entry);
+  notifyEntries();
   return entry;
 };
 
@@ -832,6 +845,7 @@ export const abandonAutosave = (queryClient: QueryClient) => {
   const registry = registryOf(queryClient);
   for (const entry of registry.values()) entry.autosave.dispose();
   registry.clear();
+  notifyEntries();
   notifyPages(queryClient);
 };
 
@@ -861,6 +875,7 @@ export const discardAutosave = (queryClient: QueryClient, id: string) => {
   if (entry !== undefined && holdsVersions(entry)) return;
   entry?.autosave.dispose();
   registry.delete(id);
+  notifyEntries();
   if (entry?.listed === true) notifyPages(queryClient);
   forgetDocument(queryClient, id);
   for (const text of entry?.held ?? []) dropLeftText(queryClient, text.key, text.content);
@@ -970,7 +985,10 @@ const saveInBackground = (queryClient: QueryClient, id: string, entry: Entry) =>
       unsubscribe();
     } else if (status === 'saved') {
       const registry = registryOf(queryClient);
-      if (registry.get(id) === entry) registry.delete(id);
+      if (registry.get(id) === entry) {
+        registry.delete(id);
+        notifyEntries();
+      }
       autosave.dispose();
     }
   };
@@ -1005,15 +1023,33 @@ export const discardVersion = (queryClient: QueryClient, id: string, versionId: 
 
 /**
  * The versions of a document waiting for the server, and those held (refused, another device's draft, document gone),
- * each with its text and name until the writer discards it. Also for a document whose editor was left.
+ * each with its text and name until the writer discards it. Also for a document whose editor was left. It follows the
+ * registry: the document's entry may be created after the reader, or dropped and created again.
  */
 export const useQueuedVersions = (id: string): VersionQueueState => {
   const queryClient = useQueryClient();
-  const versions = registryOf(queryClient).get(id)?.versions;
-  return useSyncExternalStore(
-    useCallback((listener: () => void) => versions?.subscribe(listener) ?? (() => {}), [versions]),
-    () => versions?.getSnapshot() ?? noVersions,
+  const queueOf = useCallback(() => registryOf(queryClient).get(id)?.versions, [queryClient, id]);
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      let queue = queueOf();
+      let unsubscribeQueue = queue?.subscribe(listener) ?? (() => {});
+      const follow = () => {
+        if (queueOf() !== queue) {
+          unsubscribeQueue();
+          queue = queueOf();
+          unsubscribeQueue = queue?.subscribe(listener) ?? (() => {});
+        }
+        listener();
+      };
+      entryListeners.add(follow);
+      return () => {
+        entryListeners.delete(follow);
+        unsubscribeQueue();
+      };
+    },
+    [queueOf],
   );
+  return useSyncExternalStore(subscribe, () => queueOf()?.getSnapshot() ?? noVersions);
 };
 
 export interface UseAutosave {
