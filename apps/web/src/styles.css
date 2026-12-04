@@ -694,6 +694,18 @@ button.danger {
     --editor-gutter: 1rem;
   }
 
+  /* Versions waiting: the status is too long for the row, so it takes its own line under the actions. */
+  .toolbar:has(.status.waiting) {
+    flex-wrap: wrap;
+  }
+
+  .status.waiting {
+    order: 1;
+    flex-basis: 100%;
+    line-height: 1.35;
+    white-space: normal;
+  }
+
   .deleted-document {
     padding: 1rem 1rem 2rem;
   }

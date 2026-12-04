@@ -433,6 +433,12 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
         : titleRetry
           ? `Title not saved${titleWaits ? '' : ' · retrying'}`
           : 'Saving title…';
+  /** `waiting` gives the status its own line on a narrow screen, where the count would be cut off. */
+  const statusClass = [
+    'status',
+    ...(state.status === 'saved' && !save.isPending && !titleDirty ? [] : ['dirty']),
+    ...((state.versions?.waiting ?? 0) > 0 ? ['waiting'] : []),
+  ].join(' ');
   const statusTooltip =
     state.status === 'retrying' ? describeError(state.error) : titleRetry ? describeError(rename.error) : status;
 
@@ -441,11 +447,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
       <section className="editor">
         <div className="toolbar">
           {toolbarStart}
-          <span
-            className={state.status === 'saved' && !save.isPending && !titleDirty ? 'status' : 'status dirty'}
-            role="status"
-            title={statusTooltip}
-          >
+          <span className={statusClass} role="status" title={statusTooltip}>
             {status}
           </span>
           <span className="spacer" />
