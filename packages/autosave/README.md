@@ -44,7 +44,7 @@ The package declares no DOM or Node types (`lib: ES2023`): the only host functio
 ## The queue of versions
 
 `createVersionQueue` (in `src/versionQueue.ts`) keeps the "Save version" clicks made while the server cannot be reached,
-and creates them in order once it can. The machine runs it when given one (below); no app does yet.
+and creates them in order once it can. The machine runs it when given one (below); the web app's registry gives every document one, though nothing queues a version yet.
 
 ```ts
 import { createVersionQueue } from '@reviewr/autosave';
