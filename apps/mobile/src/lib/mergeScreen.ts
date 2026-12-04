@@ -48,13 +48,15 @@ export const conflictKey = (entry: ConflictEntry): string => `${entry.start}:${e
 /** What freezes the screen's choices: a confirmation saving, or a merged text waiting to be retried or discarded. */
 export interface ScreenLock {
   busy: boolean;
+  /** The document was deleted elsewhere: nothing can be saved, the texts stay readable until the writer leaves. */
+  gone?: boolean;
   pending: boolean;
 }
 
 export const conflictCard = (
   state: Reconciliation,
   index: number,
-  { busy, pending }: ScreenLock,
+  { busy, pending, gone = false }: ScreenLock,
 ): ConflictCard | undefined => {
   const entry = state.conflicts[index];
   if (entry === undefined) return undefined;
@@ -65,7 +67,7 @@ export const conflictCard = (
     key: conflictKey(entry),
     title: `Conflict ${index + 1} of ${state.conflicts.length}`,
     // A hand edit typed while a merged text waits would not be in it: Retry sends the text confirmed earlier.
-    editable: !busy && !pending,
+    editable: !busy && !pending && !gone,
     resolved: isResolved(entry),
     recheck: entry.recheck,
     chosen,
@@ -124,9 +126,11 @@ export interface MergeFooter {
  * Confirm is offered only when every conflict is resolved, every orphaned hand edit was looked at, nothing is being
  * saved, and no merged text that stopped earlier waits to be retried or discarded (a new confirmation would replace it).
  */
-export const mergeFooter = (state: Reconciliation, { busy, pending }: ScreenLock): MergeFooter => {
+export const mergeFooter = (state: Reconciliation, { busy, pending, gone = false }: ScreenLock): MergeFooter => {
+  if (gone) return { status: 'Deleted elsewhere: nothing can be saved.' };
   if (busy) return { status: 'Saving the merged text…' };
-  if (pending) return { status: 'Retry or discard your merged text first.' };
+  // The merged text's card says what to do: the footer does not repeat it.
+  if (pending) return { status: 'Your merged text waits above.' };
   const text = resolvedText(state);
   if (text !== undefined) {
     return {
@@ -154,7 +158,7 @@ export const mergeFooter = (state: Reconciliation, { busy, pending }: ScreenLock
 export const pendingMerge = (
   session: SessionState,
   machine: AutosaveState,
-  { action, gone }: Pick<Entry, 'action' | 'gone'>,
+  { action, gone }: Pick<Entry, 'action'> & { gone: boolean },
 ): string | undefined => {
   const { running, result } = session;
   if (running || result === undefined || action !== 'merge' || gone || machine.status !== 'conflict') return undefined;

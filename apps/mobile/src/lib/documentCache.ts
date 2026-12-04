@@ -113,7 +113,10 @@ export const createAppDrafts = (
     const started = ++requests;
     const document = await restoreKept(id, async () => {
       try {
-        return settle(await options.api.getDocument(id));
+        const read = settle(await options.api.getDocument(id));
+        // The document is there: an earlier 404 (a proxy's, say) did not say it was deleted.
+        drafts.markFound(id);
+        return read;
       } catch (error) {
         // Deleted elsewhere: the texts the phone still holds for it are listed, the kept ones too (see `heldTexts`).
         if (isGone(error)) drafts.markGone(id);

@@ -17,8 +17,12 @@ const retryableClientErrors = new Set([408, 425, 429]);
 /** Statuses that say the document itself is gone: no text will ever be accepted. */
 const goneStatuses = new Set([404, 410]);
 
-/** Whether an answer says the document is gone (deleted elsewhere). */
-export const isGone = (error: unknown): boolean => error instanceof ApiError && goneStatuses.has(error.status);
+/**
+ * Whether an answer says the document is gone (deleted elsewhere): a 410, or a 404 from the API itself. A 404 with no
+ * body of the API (a proxy's page) says nothing of the document.
+ */
+export const isGone = (error: unknown): boolean =>
+  error instanceof ApiError && (error.status === 410 || (error.status === 404 && error.body?.statusCode === 404));
 
 /**
  * What a failed `saveDraft` means for the autosave: the other device's draft on a draft conflict, `rejected` when
@@ -91,8 +95,26 @@ export interface Entry {
   opening: boolean;
   /** The action of the last confirmation the session ran: what its `result` is, whatever was typed since. */
   action?: ConfirmAction;
-  /** A read or a request answered that the document is gone: its versions went with it. */
+  /** Whether the document is known to be gone, and the texts listed since (see `Recovery`). */
+  recovery: RecoveryStore;
+}
+
+/**
+ * What the phone knows of a document deleted elsewhere. Its versions went with it, so every text the entry held since
+ * it was found gone is listed, the kept ones too, and stays listed until the writer discards it: a late answer that
+ * makes the session forget its texts cannot take them off the list.
+ */
+export interface Recovery {
   gone: boolean;
+  /** One row per text, in the order they were found. */
+  texts: readonly HiddenText[];
+}
+
+export interface RecoveryStore {
+  getSnapshot(): Recovery;
+  subscribe(listener: () => void): () => void;
+  /** The writer discards a listed text: it is not listed again. */
+  discard(text: string): void;
 }
 
 export interface Drafts {
@@ -125,8 +147,10 @@ export interface Drafts {
     version: { title: string | null; content: string },
     head: { revision: number; content: string },
   ): Promise<RestoreOutcome>;
-  /** A read answered that the document is gone (see `Entry.gone`). */
+  /** A read answered that the document is gone (see `Recovery`). */
   markGone(id: string): void;
+  /** A read answered the document: it exists, whatever an earlier answer said. */
+  markFound(id: string): void;
   /** Drops a deleted document's entry without saving; the phone's copy of its text goes too. */
   discard(id: string): void;
   /**
@@ -146,27 +170,84 @@ export interface HiddenText {
   text: string;
   /** The side it comes from, or `merged`: the result of a stopped merge, listed once the document is gone. */
   side: Side | 'merged';
-  /** Whether the session holds it, in no version: then the writer may discard it. */
+  /** Whether the writer may discard it: the session holds it in no version, or the document is gone. */
   discardable: boolean;
 }
+
+/** Every text an entry holds besides the one in its text field: the merged text, the session's, the other device's. */
+const everyText = ({ session, autosave }: Pick<Entry, 'session' | 'autosave'>): HiddenText[] => {
+  const { texts, result } = session.getSnapshot();
+  const machine = autosave.getSnapshot();
+  const all: HiddenText[] = [];
+  const add = (text: string, side: HiddenText['side']) => {
+    if (text.trim() !== '' && !all.some((held) => held.text === text)) all.push({ text, side, discardable: true });
+  };
+  // The session's texts first: the result of a "Keep mine" is one of them, the writer's own text, not a merged one.
+  for (const { text, side } of texts) add(text, side);
+  if (result !== undefined) add(result, 'merged');
+  if (machine.status === 'conflict') add(machine.server.content, 'theirs');
+  return all;
+};
+
+const createRecovery = (held: () => HiddenText[]) => {
+  let state: Recovery = { gone: false, texts: [] };
+  const discarded = new Set<string>();
+  const listeners = new Set<() => void>();
+  const set = (next: Recovery) => {
+    state = next;
+    for (const listener of [...listeners]) listener();
+  };
+  /** Adds the texts held now that are not listed yet: the list only grows, but for the writer's discards. */
+  const remember = (base: Recovery = state) => {
+    const added = held().filter(({ text }) => !discarded.has(text) && !base.texts.some((row) => row.text === text));
+    if (base !== state || added.length > 0) set({ ...base, texts: [...base.texts, ...added] });
+  };
+  return {
+    getSnapshot: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    discard(text: string) {
+      discarded.add(text);
+      set({ ...state, texts: state.texts.filter((row) => row.text !== text) });
+    },
+    remember() {
+      if (state.gone) remember();
+    },
+    markGone() {
+      if (!state.gone) remember({ gone: true, texts: [] });
+    },
+    markFound() {
+      if (!state.gone) return;
+      discarded.clear();
+      set({ gone: false, texts: [] });
+    },
+  };
+};
 
 /**
  * The texts of an entry that the editor does not show otherwise: the other device's text of a conflict, and every text
  * the session was given and has not kept, but the one in the text field. None of them is in the text field, and the
  * merge screen is not open when they are listed. The result of a stopped merge is shown on its own (`pendingMerge`).
- * Once the document is gone, the versions that kept texts went with it: every text the session holds is listed, kept
- * or not, and the result too. None while a confirmation runs.
+ * None while a confirmation runs. Once the document is gone, the texts its recovery remembers, one row per text, but
+ * the one in the text field.
  */
-export const heldTexts = ({ session, autosave, gone }: Pick<Entry, 'session' | 'autosave' | 'gone'>): HiddenText[] => {
-  const { running, texts, result } = session.getSnapshot();
-  if (running) return [];
+export const heldTexts = ({
+  session,
+  autosave,
+  recovery,
+}: Pick<Entry, 'session' | 'autosave' | 'recovery'>): HiddenText[] => {
   const machine = autosave.getSnapshot();
+  const { gone, texts: remembered } = recovery.getSnapshot();
+  if (gone) return remembered.filter(({ text }) => text !== machine.content);
+  const { running, texts } = session.getSnapshot();
+  if (running) return [];
   const hidden: HiddenText[] = texts
-    .filter((held) => (gone || !held.kept) && held.text !== machine.content)
-    .map(({ text, side, kept }) => ({ text, side, discardable: !kept }));
-  if (gone && result !== undefined && result !== machine.content && !hidden.some((held) => held.text === result)) {
-    hidden.unshift({ text: result, side: 'merged', discardable: true });
-  }
+    .filter((held) => !held.kept && held.text !== machine.content)
+    .map(({ text, side }) => ({ text, side, discardable: true }));
   if (machine.status === 'conflict') {
     const text = machine.server.content;
     // The session may have kept it as a version already, or hold it: then it is not listed, or not twice.
@@ -204,14 +285,15 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
     return { ...input, idempotencyKey: newId() };
   };
 
-  const markGone = (id: string) => {
-    const entry = entries.get(id);
-    if (entry !== undefined) entry.gone = true;
-  };
+  const recoveries = new Map<string, ReturnType<typeof createRecovery>>();
+  const markGone = (id: string) => recoveries.get(id)?.markGone();
+  const markFound = (id: string) => recoveries.get(id)?.markFound();
 
-  const reported = async <T>(id: string, request: () => Promise<T>): Promise<T> => {
+  const reported = async <T>(id: string, request: () => Promise<T>, read = false): Promise<T> => {
     try {
       const answer = await request();
+      // Only a read proves the document is there: a late answer to a write sent before the deletion does not.
+      if (read) markFound(id);
       report.reportSuccess();
       return answer;
     } catch (error) {
@@ -222,7 +304,7 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
     }
   };
   const api: DraftsApi = {
-    getDocument: (id) => reported(id, () => options.api.getDocument(id)),
+    getDocument: (id) => reported(id, () => options.api.getDocument(id), true),
     saveDraft: (id, input) => reported(id, () => options.api.saveDraft(id, input)),
     createRevision: (id, input) => reported(id, () => options.api.createRevision(id, input)),
     renameDocument: (id, title) => reported(id, () => options.api.renameDocument(id, title)),
@@ -265,7 +347,12 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
       debounceMs,
       rename: async (value) => onDocument(await api.renameDocument(id, value), 'title'),
     });
-    return { autosave, session, title, document, users: 0, opening: false, gone: false };
+    const recovery = createRecovery(() => everyText({ session, autosave }));
+    // Every text the entry comes to hold once the document is gone is listed, until the writer discards it.
+    session.subscribe(recovery.remember);
+    autosave.subscribe(recovery.remember);
+    recoveries.set(id, recovery);
+    return { autosave, session, title, document, users: 0, opening: false, recovery };
   };
 
   const entryOf = (id: string): Entry => {
@@ -276,6 +363,7 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
 
   const drop = (id: string, entry: Entry) => {
     if (entries.get(id) === entry) entries.delete(id);
+    if (recoveries.get(id) === entry.recovery) recoveries.delete(id);
     entry.autosave.dispose();
     entry.title.dispose();
   };
@@ -304,7 +392,8 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
 
   const canRestore = (id: string): boolean => {
     const entry = entries.get(id);
-    if (entry === undefined || entry.session.getSnapshot().running) return false;
+    // Gone: the text on screen may be the last copy, and no version can keep it first.
+    if (entry === undefined || entry.session.getSnapshot().running || entry.recovery.getSnapshot().gone) return false;
     const state = entry.autosave.getSnapshot();
     return state.status !== 'conflict' && !(state.status === 'rejected' && state.permanent);
   };
@@ -444,6 +533,7 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
     },
 
     markGone,
+    markFound,
 
     discard(id) {
       const entry = entries.get(id);

@@ -1,5 +1,6 @@
 import { randomUUID as newId } from 'node:crypto';
 import type { Document } from '@reviewr/shared';
+import { ApiError } from '@reviewr/shared';
 import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppDrafts } from './documentCache';
@@ -41,10 +42,22 @@ afterEach(() => {
 describe('createAppDrafts: a document deleted elsewhere', () => {
   it('a read that finds the document gone marks its entry, so that every text the phone holds is listed', async () => {
     const { server, entry, fetch } = await setup();
-    expect(entry.gone).toBe(false);
+    expect(entry.recovery.getSnapshot().gone).toBe(false);
     server.gone = true;
     await expect(fetch()).rejects.toThrow();
-    expect(entry.gone).toBe(true);
+    expect(entry.recovery.getSnapshot().gone).toBe(true);
+  });
+
+  it('a read that answers the document clears it; a 404 with no body of the API never sets it', async () => {
+    const { server, entry, fetch } = await setup();
+    server.gone = true;
+    await expect(fetch()).rejects.toThrow();
+    server.gone = false;
+    await fetch();
+    expect(entry.recovery.getSnapshot().gone).toBe(false);
+    server.failing = new ApiError(404, undefined);
+    await expect(fetch()).rejects.toThrow();
+    expect(entry.recovery.getSnapshot().gone).toBe(false);
   });
 });
 

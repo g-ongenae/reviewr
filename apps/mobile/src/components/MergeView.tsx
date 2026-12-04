@@ -100,6 +100,11 @@ export interface MergeViewProps {
    * choices are frozen meanwhile, as Retry sends that text, not what the screen shows.
    */
   pending?: { text: string; reason: string; onRetry: () => void; onDismiss: () => void };
+  /**
+   * The document was deleted elsewhere: the screen stays, frozen, so that what exists only here (a hand edit) can still
+   * be copied, until the writer closes it.
+   */
+  gone?: boolean;
   /** Receives the merged text. Nothing is applied before. */
   onConfirm: (text: string) => void;
   onCancel: () => void;
@@ -110,16 +115,16 @@ export interface MergeViewProps {
  * text in reading order, the changes that don't overlap applied and attributed, each conflict marked where it is and
  * followed by its choices.
  */
-export const MergeView = ({ base, mine, theirs, busy, pending, onConfirm, onCancel }: MergeViewProps) => {
+export const MergeView = ({ base, mine, theirs, busy, pending, gone = false, onConfirm, onCancel }: MergeViewProps) => {
   const theme = useTheme();
   const [state, setState] = useState<Reconciliation>(() => createReconciliation(base, mine, theirs));
   // A newer text of the other device merges again during render, keeping what the writer did (see `recompute`).
   if (state.base !== base || state.mine !== mine || state.theirs !== theirs) {
     setState(recompute(state, base, mine, theirs));
   }
-  const lock = { busy, pending: pending !== undefined };
+  const lock = { busy, pending: pending !== undefined, gone };
   const footer = mergeFooter(state, lock);
-  const frozen = busy || lock.pending;
+  const frozen = busy || lock.pending || gone;
 
   return (
     <View style={styles.container}>
@@ -150,8 +155,17 @@ export const MergeView = ({ base, mine, theirs, busy, pending, onConfirm, onCanc
           ))}
         </View>
 
+        {gone && (
+          <Text
+            accessibilityRole="alert"
+            style={[styles.banner, { backgroundColor: theme.warning, color: theme.danger }]}
+          >
+            This document was deleted elsewhere: nothing here can be saved. Copy what you need, then close this screen:
+            the texts this phone holds are listed there.
+          </Text>
+        )}
         {/* While a merged text waits, its card says why it stopped: one message, where the writer acts. */}
-        {changedAgain(state) && pending === undefined && (
+        {changedAgain(state) && pending === undefined && !gone && (
           <Text
             accessibilityRole="alert"
             style={[styles.banner, { backgroundColor: theme.warning, color: theme.text }]}
@@ -220,7 +234,12 @@ export const MergeView = ({ base, mine, theirs, busy, pending, onConfirm, onCanc
         <Text accessibilityLiveRegion="polite" style={[styles.status, { color: theme.muted }]}>
           {footer.status}
         </Text>
-        <ToolbarButton label="Cancel" text="Cancel" disabled={busy} onPress={onCancel} />
+        <ToolbarButton
+          label={gone ? 'Close' : 'Cancel'}
+          text={gone ? 'Close' : 'Cancel'}
+          disabled={busy}
+          onPress={onCancel}
+        />
         <ToolbarButton
           label="Confirm"
           text={busy ? 'Saving…' : 'Confirm'}
@@ -361,20 +380,35 @@ const ConflictChoices = ({ state, index, lock, onResolve, onKeepEarlier }: Confl
       {card.edit !== undefined && (
         <View style={styles.editField}>
           <Text style={{ color: theme.muted }}>{card.edit.label}</Text>
-          <TextInput
-            accessibilityLabel={card.edit.label}
-            style={[
-              styles.input,
-              styles.prose,
-              { color: theme.text, borderColor: theme.border, backgroundColor: theme.card },
-              !card.editable && styles.disabled,
-            ]}
-            value={card.edit.value}
-            editable={card.editable}
-            multiline
-            textAlignVertical="top"
-            onChangeText={(edit) => onResolve({ edit })}
-          />
+          {!card.editable && !lock.busy ? (
+            // Frozen until the writer acts: read-only, and selectable to copy (a read-only field may not be).
+            <Text
+              selectable
+              accessibilityLabel={card.edit.label}
+              style={[
+                styles.input,
+                styles.prose,
+                { color: theme.muted, borderColor: theme.border, backgroundColor: theme.card },
+              ]}
+            >
+              {card.edit.value}
+            </Text>
+          ) : (
+            <TextInput
+              accessibilityLabel={card.edit.label}
+              style={[
+                styles.input,
+                styles.prose,
+                { color: theme.text, borderColor: theme.border, backgroundColor: theme.card },
+                !card.editable && styles.disabled,
+              ]}
+              value={card.edit.value}
+              editable={card.editable}
+              multiline
+              textAlignVertical="top"
+              onChangeText={(edit) => onResolve({ edit })}
+            />
+          )}
         </View>
       )}
     </View>

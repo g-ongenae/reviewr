@@ -41,7 +41,7 @@ describe('mergeFooter', () => {
     const state = resolveConflict(createReconciliation(base, mine, theirs), 0, 'mine');
     expect(mergeFooter(state, { busy: true, pending: false })).toEqual({ status: 'Saving the merged text…' });
     expect(mergeFooter(state, { busy: false, pending: true })).toEqual({
-      status: 'Retry or discard your merged text first.',
+      status: 'Your merged text waits above.',
     });
   });
 });
@@ -77,6 +77,13 @@ describe('conflictCard', () => {
     expect(conflictCard(state, 0, idle)?.editable).toBe(true);
     expect(conflictCard(state, 0, { busy: false, pending: true })?.editable).toBe(false);
     expect(conflictCard(state, 0, { busy: true, pending: false })?.editable).toBe(false);
+  });
+
+  it('freezes everything, and offers no Confirm, once the document is deleted elsewhere', () => {
+    const state = resolveConflict(createReconciliation(base, mine, theirs), 0, { edit: 'carpet' });
+    const gone = { busy: false, pending: false, gone: true };
+    expect(conflictCard(state, 0, gone)).toMatchObject({ editable: false, edit: { value: 'carpet' } });
+    expect(mergeFooter(state, gone)).toEqual({ status: 'Deleted elsewhere: nothing can be saved.' });
   });
 
   it('keeps its key when a recompute removes a conflict before it, so no card is reused for another passage', () => {

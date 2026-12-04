@@ -1,12 +1,15 @@
 import { randomUUID as newId } from 'node:crypto';
 import type { Document } from '@reviewr/shared';
-import { isServerUnreachable, NetworkError } from '@reviewr/shared';
+import { ApiError, isServerUnreachable, NetworkError } from '@reviewr/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDrafts, heldTexts, shownDocument } from './drafts';
+import { createDrafts, heldTexts, isGone, shownDocument, type Entry } from './drafts';
 import { FakeApi } from './fakeApi';
 import { pendingMerge } from './mergeScreen';
 
 const debounceMs = 1000;
+
+/** What the editor passes to `pendingMerge`. */
+const screenOf = (entry: Entry) => ({ action: entry.action, gone: entry.recovery.getSnapshot().gone });
 
 const setup = (content = 'base', server = new FakeApi(content)) => {
   const report = { reportSuccess: vi.fn(), reportError: vi.fn() };
@@ -336,7 +339,7 @@ describe('createDrafts', () => {
       server.failing = new NetworkError(new TypeError('offline'));
       await drafts.merge('doc', 'merged');
       expect(entry.session.getSnapshot()).toMatchObject({ stop: { reason: 'failed' }, result: 'merged' });
-      expect(pendingMerge(entry.session.getSnapshot(), state(), entry)).toBe('merged');
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBe('merged');
       expect(state()).toMatchObject({ status: 'conflict', content: 'mine', server: { content: 'theirs' } });
       expect(server.draft.content).toBe('theirs');
 
@@ -345,7 +348,7 @@ describe('createDrafts', () => {
       await wait();
       expect(state()).toMatchObject({ status: 'saved', content: 'merged' });
       expect(server.revisions.map((revision) => revision.content)).toEqual(expect.arrayContaining(['theirs', 'mine']));
-      expect(pendingMerge(entry.session.getSnapshot(), state(), entry)).toBeUndefined();
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBeUndefined();
     });
 
     it('stops when the other device writes again during the merge, keeping every text', async () => {
@@ -361,12 +364,12 @@ describe('createDrafts', () => {
       expect(entry.session.getSnapshot()).toMatchObject({ stop: { reason: 'moved' }, result: 'merged' });
       // The merge screen is computed again on the new text; the merged text waits to be retried or discarded.
       expect(state()).toMatchObject({ status: 'conflict', content: 'mine', server: { content: 'theirs, again' } });
-      expect(pendingMerge(entry.session.getSnapshot(), state(), entry)).toBe('merged');
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBe('merged');
       expect(server.overwritten.filter((item) => !item.kept)).toEqual([]);
       expect(server.draft.content).toBe('theirs, again');
 
       entry.session.dismissResult();
-      expect(pendingMerge(entry.session.getSnapshot(), state(), entry)).toBeUndefined();
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBeUndefined();
       await drafts.merge('doc', 'merged again');
       await wait();
       expect(state()).toMatchObject({ status: 'saved', content: 'merged again' });
@@ -400,18 +403,18 @@ describe('createDrafts', () => {
       // The document is deleted on the other device; a request of the phone learns it.
       server.gone = true;
       await drafts.merge('doc', 'merged');
-      expect(entry.gone).toBe(true);
+      expect(entry.recovery.getSnapshot().gone).toBe(true);
       // Its versions went with it: every text the phone holds is listed, but the one in the text field.
       expect(heldTexts(entry)).toEqual(
         expect.arrayContaining([
           { text: 'merged', side: 'merged', discardable: true },
-          { text: 'T1', side: 'theirs', discardable: false },
-          { text: 'T2', side: 'theirs', discardable: false },
+          { text: 'T1', side: 'theirs', discardable: true },
+          { text: 'T2', side: 'theirs', discardable: true },
         ]),
       );
       expect(heldTexts(entry).map(({ text }) => text)).not.toContain('mine');
       // Nothing to retry: the merged text is listed with the others, once.
-      expect(pendingMerge(entry.session.getSnapshot(), state(), entry)).toBeUndefined();
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBeUndefined();
     });
 
     it('lists nothing once the document is gone after a confirmation was applied: the session forgot its texts', async () => {
@@ -435,14 +438,14 @@ describe('createDrafts', () => {
       entry.autosave.edit('M2');
       // The session's result is M1, no longer the text in the field: still not a merged text.
       expect(entry.session.getSnapshot().result).toBe('M1');
-      expect(pendingMerge(entry.session.getSnapshot(), state(), entry)).toBeUndefined();
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBeUndefined();
       expect(heldTexts(entry).map(({ text }) => text)).toEqual(['theirs', 'M1']);
 
       // A merge whose result is the text in the field, stopped: it waits to be retried or discarded.
       await drafts.merge('doc', 'M2');
       expect(entry.session.getSnapshot()).toMatchObject({ stop: { reason: 'failed' }, result: 'M2' });
       expect(state().content).toBe('M2');
-      expect(pendingMerge(entry.session.getSnapshot(), state(), entry)).toBe('M2');
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBe('M2');
     });
 
     it('does nothing outside a conflict', async () => {
@@ -450,6 +453,97 @@ describe('createDrafts', () => {
       await drafts.merge('doc', 'merged');
       expect(server.log).toEqual([]);
       expect(state().content).toBe('base');
+    });
+  });
+
+  describe('a document deleted elsewhere', () => {
+    const notFound = () => new ApiError(404, { statusCode: 404, message: 'Document not found' });
+    const listed = (entry: Entry) => heldTexts(entry).map(({ text }) => text);
+
+    it('tells whoever listens when it is found gone, whatever else changes', () => {
+      const { drafts, entry } = setup();
+      const heard = vi.fn();
+      entry.recovery.subscribe(heard);
+      drafts.markGone('doc');
+      expect(heard).toHaveBeenCalled();
+      expect(entry.recovery.getSnapshot().gone).toBe(true);
+    });
+
+    it('takes a 410 or a 404 of the API as a deletion, not a 404 with no body of the API (a proxy)', () => {
+      expect(isGone(notFound())).toBe(true);
+      expect(isGone(new ApiError(410, { statusCode: 410, message: 'Document deleted' }))).toBe(true);
+      expect(isGone(new ApiError(404, undefined))).toBe(false);
+    });
+
+    it('restores nothing once gone: the text on screen may be the last copy', async () => {
+      const { drafts, state } = setup();
+      drafts.markGone('doc');
+      expect(drafts.canRestore('doc')).toBe(false);
+      const outcome = await drafts.restore('doc', { title: null, content: 'old' }, { revision: 1, content: 'base' });
+      expect(outcome).toEqual({ kind: 'refused' });
+      expect(state().content).toBe('base');
+    });
+
+    it('offers the stopped merge again once a read finds the document, after a 404 that was not a deletion', async () => {
+      const context = setup();
+      const { server, drafts, entry, state } = context;
+      await conflict(context, 'theirs', 'mine');
+      server.failing = notFound();
+      await drafts.merge('doc', 'merged');
+      expect(entry.recovery.getSnapshot().gone).toBe(true);
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBeUndefined();
+      server.failing = undefined;
+      drafts.markFound('doc');
+      expect(pendingMerge(entry.session.getSnapshot(), state(), screenOf(entry))).toBe('merged');
+      expect(heldTexts(entry).map(({ text }) => text)).not.toContain('merged');
+    });
+
+    it('keeps listing both texts when a late answer applies the merge after the deletion was found', async () => {
+      const context = setup();
+      const { server, drafts, entry, state } = context;
+      await conflict(context, 'theirs', 'mine');
+      // The last "keep as a version" request is made, but its answer waits.
+      const createRevision = server.createRevision.bind(server);
+      let answer: (() => void) | undefined;
+      server.createRevision = async (id, input) => {
+        const saved = await createRevision(id, input);
+        if (saved.content === 'mine') await new Promise<void>((resume) => (answer = resume));
+        return saved;
+      };
+      const merging = drafts.merge('doc', 'merged');
+      await wait();
+      expect(answer).toBeDefined();
+      // Deleted elsewhere; a read of the phone learns it while the merge still runs.
+      server.gone = true;
+      drafts.markGone('doc');
+      // The phone's own text is still the one in the field: listed once it is not.
+      expect(listed(entry)).toEqual(['theirs', 'merged']);
+      answer?.();
+      await merging;
+      await wait(debounceMs);
+      // The session applied the merge and forgot its texts; the merged draft could not be saved.
+      expect(entry.session.getSnapshot().texts).toEqual([]);
+      expect(state()).toMatchObject({ status: 'rejected', content: 'merged' });
+      expect(listed(entry)).toEqual(['theirs', 'mine']);
+      // Only the writer takes a text off the list.
+      entry.recovery.discard('theirs');
+      expect(listed(entry)).toEqual(['mine']);
+    });
+
+    it('lists a text once when the stopped merge and the other device hold the same one', async () => {
+      const context = setup();
+      const { server, drafts, entry, state } = context;
+      await conflict(context, 'theirs', 'mine');
+      server.failing = new NetworkError(new TypeError('offline'));
+      await drafts.merge('doc', 'M');
+      server.failing = undefined;
+      server.otherDevice('M');
+      drafts.read(server.read());
+      expect(state()).toMatchObject({ status: 'conflict', server: { content: 'M' } });
+      drafts.markGone('doc');
+      const texts = listed(entry);
+      expect(texts.filter((text) => text === 'M')).toHaveLength(1);
+      expect(new Set(texts).size).toBe(texts.length);
     });
   });
 
