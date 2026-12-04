@@ -94,6 +94,10 @@ const fakeServer = () => {
       if (server.draft.draftVersion !== input.draftVersion) {
         return { kind: 'conflict', server: { ...server.draft } };
       }
+      if (head() === 0 && server.draft.content === '') {
+        // An empty draft on a document without a revision: a no-op, and no key recorded.
+        return { kind: 'created', head: 0, draft: { ...server.draft } };
+      }
       if (server.draft.content !== server.revisions[head() - 1]?.text) {
         if (head() !== input.baseRevision) {
           return { kind: 'stale', head: head() };
@@ -489,8 +493,11 @@ describe('createVersionQueue', () => {
     server.next = ['up', 'lost'];
     await queue.run(from);
     elsewhere('Theirs');
+    const sent = server.sent.length;
     const result = await queue.run({ draft: { content: 'One', draftVersion: 2 }, head: 1 });
 
+    // The replay only: no draft save follows it.
+    expect(server.sent.slice(sent)).toMatchObject([{ idempotencyKey: 'key-1' }]);
     expect(result).toEqual({
       kind: 'conflict',
       server: { content: 'Theirs', draftVersion: 3 },
@@ -498,6 +505,27 @@ describe('createVersionQueue', () => {
     });
     expect(queue.getSnapshot()).toEqual({ waiting: [], held: [{ id: 'key-2', text: 'Two', reason: 'conflict' }] });
     expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'One']);
+  });
+
+  it('takes a replay answering the text the run started from, on a newer counter, as this device\'s draft', async () => {
+    const { server, queue, from, elsewhere } = start();
+    queue.enqueue('One');
+    queue.enqueue('Two');
+    server.next = ['up', 'lost'];
+    await queue.run(from);
+    // Another device writes its text, then puts the starting text back.
+    elsewhere('Theirs');
+    elsewhere('Once');
+    const sent = server.sent.length;
+    const result = await queue.run(from);
+
+    expect(result).toEqual({ kind: 'done', confirmed: { draft: { content: 'Two', draftVersion: 5 }, head: 3 } });
+    expect(server.sent.slice(sent)).toMatchObject([
+      { idempotencyKey: 'key-1' },
+      { content: 'Two', draftVersion: 4 },
+      { idempotencyKey: 'key-2', draftVersion: 5 },
+    ]);
+    expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'One', 'Two']);
   });
 
   it('queues the same text again when it is clicked while its version request is pending', async () => {
