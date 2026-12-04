@@ -119,7 +119,8 @@ const Editor = ({ document }: { document: Document }) => {
   const queryClient = useQueryClient();
   const drafts = draftsOf(queryClient);
   // The entry outlives the screen: what was typed just before leaving is still saved.
-  const [{ autosave, session, title }] = useState(() => drafts.open(document));
+  const [entry] = useState(() => drafts.open(document));
+  const { autosave, session, title } = entry;
   const state = useSyncExternalStore(autosave.subscribe, autosave.getSnapshot);
   const titleState = useSyncExternalStore(title.subscribe, title.getSnapshot);
   const sessionState = useSyncExternalStore(session.subscribe, session.getSnapshot);
@@ -144,7 +145,9 @@ const Editor = ({ document }: { document: Document }) => {
   const [merging, setMerging] = useState(false);
   if (merging && state.status !== 'conflict') setMerging(false);
   /** The merged text of a merge that stopped, until it is retried or discarded. */
-  const pending = pendingMerge(sessionState, state);
+  const pending = pendingMerge(sessionState, state, entry.action);
+  const pendingReason =
+    sessionState.stop === undefined ? 'Your merged text was not saved.' : stopText(sessionState.stop, true);
   const retryMerge = (text: string) => void drafts.merge(document.id, text);
 
   const [versionName] = useState(createVersionName);
@@ -210,7 +213,11 @@ const Editor = ({ document }: { document: Document }) => {
 
   /** What the notice above the text says, and whether it offers "Merge" and "Keep mine". */
   let notice: { text: string; error?: boolean; merge?: boolean; keepMine?: boolean } | undefined;
-  if (state.status === 'rejected') {
+  if (merging) {
+    // The merge screen says what happens there: its footer while saving, the merged text's card after a stop.
+    // Nothing else, not an earlier "Save version" error.
+    notice = undefined;
+  } else if (state.status === 'rejected') {
     notice = state.permanent
       ? {
           text: 'This document was deleted elsewhere: your text is no longer saved. Copy it before leaving.',
@@ -218,24 +225,24 @@ const Editor = ({ document }: { document: Document }) => {
         }
       : { text: `The server refused this text (${describeError(state.error)}). Change it to save again.`, error: true };
   } else if (state.status === 'conflict') {
-    const { stop, result } = sessionState;
-    // A stopped merged text waits to be retried or discarded: "Keep mine" would replace it.
-    const actions = { merge: !merging, keepMine: !merging && pending === undefined };
+    const { stop } = sessionState;
+    const merged = entry.action === 'merge';
+    // A stopped merged text waits to be retried or discarded, with its reason: "Keep mine" would replace it.
+    const actions = { merge: true, keepMine: pending === undefined };
     notice = busy
       ? {
-          text:
-            result === content
-              ? 'Keeping the other device’s text as a version, then saving yours…'
-              : 'Keeping both texts as versions, then saving the merged text…',
+          text: merged
+            ? 'Keeping both texts as versions, then saving the merged text…'
+            : 'Keeping the other device’s text as a version, then saving yours…',
         }
-      : stop !== undefined
-        ? {
-            text: `${stopText(stop, pending !== undefined)} Your text is still here.`,
-            error: stop.reason === 'failed',
-            ...actions,
-          }
-        : merging
-          ? undefined
+      : pending !== undefined
+        ? { text: 'This text was also changed on another device. Your text is still here.', ...actions }
+        : stop !== undefined
+          ? {
+              text: `${stopText(stop, merged)} Your text is still here.`,
+              error: stop.reason === 'failed',
+              ...actions,
+            }
           : {
               text: 'This text was also changed on another device. “Merge” lets you choose what to keep from both. “Keep mine” keeps the other text as a version in the history, then saves yours.',
               ...actions,
@@ -338,15 +345,23 @@ const Editor = ({ document }: { document: Document }) => {
             <View style={styles.noticeActions}>
               {notice.merge === true && (
                 <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: frozen }}
                   style={[styles.noticeButton, { backgroundColor: theme.accent }]}
                   disabled={frozen}
-                  onPress={() => setMerging(true)}
+                  onPress={() => {
+                    // An earlier "Save version" error would come back once the merge is done: it is out of date.
+                    saveVersion.reset();
+                    setMerging(true);
+                  }}
                 >
                   <Text style={styles.noticeButtonLabel}>Merge</Text>
                 </Pressable>
               )}
               {notice.keepMine === true && (
                 <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: frozen }}
                   style={[styles.noticeButton, { backgroundColor: theme.accent }]}
                   // Off while a delete is pending, as the text: a conflict a read brings then waits for the answer.
                   disabled={frozen}
@@ -368,7 +383,12 @@ const Editor = ({ document }: { document: Document }) => {
           pending={
             pending === undefined
               ? undefined
-              : { text: pending, onRetry: () => retryMerge(pending), onDismiss: session.dismissResult }
+              : {
+                  text: pending,
+                  reason: pendingReason,
+                  onRetry: () => retryMerge(pending),
+                  onDismiss: session.dismissResult,
+                }
           }
           onConfirm={(text) => retryMerge(text)}
           onCancel={() => setMerging(false)}
@@ -378,6 +398,7 @@ const Editor = ({ document }: { document: Document }) => {
           {pending !== undefined && (
             <PendingMerge
               text={pending}
+              reason={pendingReason}
               busy={busy || frozen}
               onRetry={() => retryMerge(pending)}
               onDismiss={session.dismissResult}
@@ -395,7 +416,7 @@ const Editor = ({ document }: { document: Document }) => {
                 {text}
               </Text>
               {discardable && (
-                <Pressable hitSlop={8} onPress={() => session.discardText(text)}>
+                <Pressable accessibilityRole="button" hitSlop={8} onPress={() => session.discardText(text)}>
                   <Text style={{ color: theme.danger }}>Discard</Text>
                 </Pressable>
               )}
@@ -444,7 +465,14 @@ const styles = StyleSheet.create({
   notice: { paddingHorizontal: 16, paddingVertical: 12, gap: 10 },
   noticeTitle: { fontWeight: '600' },
   noticeActions: { flexDirection: 'row', gap: 10 },
-  noticeButton: { alignSelf: 'flex-start', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 6 },
+  noticeButton: {
+    alignSelf: 'flex-start',
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 6,
+  },
   noticeButtonLabel: { color: '#fff', fontWeight: '600' },
   scroll: { padding: 16, flexGrow: 1 },
   held: { gap: 8, padding: 12, marginBottom: 12, borderWidth: StyleSheet.hairlineWidth, borderRadius: 8 },

@@ -336,7 +336,7 @@ describe('createDrafts', () => {
       server.failing = new NetworkError(new TypeError('offline'));
       await drafts.merge('doc', 'merged');
       expect(entry.session.getSnapshot()).toMatchObject({ stop: { reason: 'failed' }, result: 'merged' });
-      expect(pendingMerge(entry.session.getSnapshot(), state())).toBe('merged');
+      expect(pendingMerge(entry.session.getSnapshot(), state(), entry.action)).toBe('merged');
       expect(state()).toMatchObject({ status: 'conflict', content: 'mine', server: { content: 'theirs' } });
       expect(server.draft.content).toBe('theirs');
 
@@ -345,7 +345,7 @@ describe('createDrafts', () => {
       await wait();
       expect(state()).toMatchObject({ status: 'saved', content: 'merged' });
       expect(server.revisions.map((revision) => revision.content)).toEqual(expect.arrayContaining(['theirs', 'mine']));
-      expect(pendingMerge(entry.session.getSnapshot(), state())).toBeUndefined();
+      expect(pendingMerge(entry.session.getSnapshot(), state(), entry.action)).toBeUndefined();
     });
 
     it('stops when the other device writes again during the merge, keeping every text', async () => {
@@ -361,18 +361,42 @@ describe('createDrafts', () => {
       expect(entry.session.getSnapshot()).toMatchObject({ stop: { reason: 'moved' }, result: 'merged' });
       // The merge screen is computed again on the new text; the merged text waits to be retried or discarded.
       expect(state()).toMatchObject({ status: 'conflict', content: 'mine', server: { content: 'theirs, again' } });
-      expect(pendingMerge(entry.session.getSnapshot(), state())).toBe('merged');
+      expect(pendingMerge(entry.session.getSnapshot(), state(), entry.action)).toBe('merged');
       expect(server.overwritten.filter((item) => !item.kept)).toEqual([]);
       expect(server.draft.content).toBe('theirs, again');
 
       entry.session.dismissResult();
-      expect(pendingMerge(entry.session.getSnapshot(), state())).toBeUndefined();
+      expect(pendingMerge(entry.session.getSnapshot(), state(), entry.action)).toBeUndefined();
       await drafts.merge('doc', 'merged again');
       await wait();
       expect(state()).toMatchObject({ status: 'saved', content: 'merged again' });
       expect(server.revisions.map((revision) => revision.content)).toEqual(
         expect.arrayContaining(['theirs', 'theirs, again', 'mine']),
       );
+    });
+
+    it('a stopped "Keep mine" stays one when the writer types after it and discards its text, a stopped merge stays one when it equals the text', async () => {
+      const context = setup();
+      const { server, drafts, entry, state } = context;
+      await conflict(context, 'theirs', 'M1');
+      server.failing = new NetworkError(new TypeError('offline'));
+      await drafts.keepMine('doc');
+      entry.autosave.edit('M2');
+      // The session's result is M1, no longer the text in the field: still not a merged text.
+      expect(entry.session.getSnapshot().result).toBe('M1');
+      expect(pendingMerge(entry.session.getSnapshot(), state(), entry.action)).toBeUndefined();
+      expect(heldTexts(entry).map(({ text }) => text)).toEqual(['theirs', 'M1']);
+      // The writer discards M1: the session still holds it as the stopped result, which no screen shows or retries.
+      entry.session.discardText('M1');
+      expect(entry.session.getSnapshot().result).toBe('M1');
+      expect(heldTexts(entry).map(({ text }) => text)).toEqual(['theirs']);
+      expect(pendingMerge(entry.session.getSnapshot(), state(), entry.action)).toBeUndefined();
+
+      // A merge whose result is the text in the field, stopped: it waits to be retried or discarded.
+      await drafts.merge('doc', 'M2');
+      expect(entry.session.getSnapshot()).toMatchObject({ stop: { reason: 'failed' }, result: 'M2' });
+      expect(state().content).toBe('M2');
+      expect(pendingMerge(entry.session.getSnapshot(), state(), entry.action)).toBe('M2');
     });
 
     it('does nothing outside a conflict', async () => {

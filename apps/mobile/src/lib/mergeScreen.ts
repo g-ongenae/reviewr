@@ -11,6 +11,7 @@ import {
   type SessionState,
 } from '@reviewr/reconcile';
 import type { AutosaveState } from '@reviewr/autosave';
+import type { Entry } from './drafts';
 
 /** How each side is named to the writer, as on the web. */
 export const sideNames = { mine: 'This device', theirs: 'Other device' } as const;
@@ -20,7 +21,14 @@ export type Choice = 'mine' | 'theirs' | 'both' | 'edit';
 
 /** What the card of one conflict shows. */
 export interface ConflictCard {
+  /**
+   * Its React key: the passage of the base it holds, not its index, so that a card (and a focused hand-edit field) is
+   * never handed to another passage when a recompute removes a conflict before it.
+   */
+  key: string;
   title: string;
+  /** Whether its choices and its hand edit can be changed: not while saving, nor while a merged text waits. */
+  editable: boolean;
   resolved: boolean;
   /** The other device changed this passage again after the writer resolved it. */
   recheck: boolean;
@@ -34,14 +42,30 @@ export interface ConflictCard {
 const choiceOf = (resolution: ConflictResolution | undefined): Choice | undefined =>
   typeof resolution === 'object' ? 'edit' : resolution;
 
-export const conflictCard = (state: Reconciliation, index: number): ConflictCard | undefined => {
+/** The passage of the base a conflict holds: the base is the one text that never moves between recomputes. */
+export const conflictKey = (entry: ConflictEntry): string => `${entry.start}:${entry.end}:${entry.part.base}`;
+
+/** What freezes the screen's choices: a confirmation saving, or a merged text waiting to be retried or discarded. */
+export interface ScreenLock {
+  busy: boolean;
+  pending: boolean;
+}
+
+export const conflictCard = (
+  state: Reconciliation,
+  index: number,
+  { busy, pending }: ScreenLock,
+): ConflictCard | undefined => {
   const entry = state.conflicts[index];
   if (entry === undefined) return undefined;
   const { part, resolution } = entry;
   const chosen = choiceOf(resolution);
   const value = resolution === undefined ? undefined : resolutionText(part, resolution);
   return {
+    key: conflictKey(entry),
     title: `Conflict ${index + 1} of ${state.conflicts.length}`,
+    // A hand edit typed while a merged text waits would not be in it: Retry sends the text confirmed earlier.
+    editable: !busy && !pending,
     resolved: isResolved(entry),
     recheck: entry.recheck,
     chosen,
@@ -68,16 +92,19 @@ export const handEditStart = (entry: ConflictEntry): ConflictResolution => {
   return { edit: handWritten(entry) ?? current ?? entry.part.mine };
 };
 
-/** One paragraph of the merged text, and the conflicts it holds, whose cards follow it. */
+/** One paragraph of the merged text, and the conflicts it holds, whose cards follow it. An empty one is a blank line. */
 export interface Paragraph {
   runs: Run[];
   conflicts: number[];
 }
 
-/** The merged text in reading order. Blank lines are left out: the screen spaces the paragraphs. */
+/**
+ * The merged text in reading order. The screen spaces the paragraphs, so the first blank line after a paragraph is
+ * that space; every further one is kept, as an empty paragraph, so that the writer sees what Confirm saves.
+ */
 export const paragraphs = (state: Reconciliation): Paragraph[] =>
   toParagraphs(state.merge)
-    .filter((runs) => runs.length > 0)
+    .filter((runs, i, all) => runs.length > 0 || (i > 0 && all[i - 1]?.length === 0))
     .map((runs) => ({ runs, conflicts: runs.flatMap((run) => (run.kind === 'conflict' ? [run.index] : [])) }));
 
 /** The other device changed the text again while the screen was open: some choices need another look. */
@@ -97,12 +124,10 @@ export interface MergeFooter {
  * Confirm is offered only when every conflict is resolved, every orphaned hand edit was looked at, nothing is being
  * saved, and no merged text that stopped earlier waits to be retried or discarded (a new confirmation would replace it).
  */
-export const mergeFooter = (
-  state: Reconciliation,
-  { busy, pending }: { busy: boolean; pending: boolean },
-): MergeFooter => {
+export const mergeFooter = (state: Reconciliation, { busy, pending }: ScreenLock): MergeFooter => {
   if (busy) return { status: 'Saving the merged text…' };
-  if (pending) return { status: 'Retry or discard your merged text first.' };
+  // The merged text's card says what to do: the footer does not repeat it.
+  if (pending) return { status: 'Your merged text waits above.' };
   const text = resolvedText(state);
   if (text !== undefined) {
     return {
@@ -122,11 +147,16 @@ export const mergeFooter = (
 };
 
 /**
- * The merged text of a confirmation that stopped (the other device wrote again, a request failed), until the writer
- * retries or discards it. A stopped "Keep mine" holds the text already in the text field: nothing to show then.
+ * The merged text of a merge that stopped (the other device wrote again, a request failed), until the writer retries or
+ * discards it. Told from a stopped "Keep mine" by the action that ran, never by comparing texts: the writer types after
+ * a "Keep mine", and a merge can equal the text in the field.
  */
-export const pendingMerge = (session: SessionState, machine: AutosaveState): string | undefined => {
+export const pendingMerge = (
+  session: SessionState,
+  machine: AutosaveState,
+  action: Entry['action'],
+): string | undefined => {
   const { running, result } = session;
-  if (running || result === undefined || machine.status !== 'conflict' || result === machine.content) return undefined;
+  if (running || result === undefined || action !== 'merge' || machine.status !== 'conflict') return undefined;
   return result;
 };

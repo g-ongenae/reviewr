@@ -72,6 +72,9 @@ export type RestoreOutcome = { kind: 'restored' } | { kind: 'refused' } | { kind
 /** Names the version a restore keeps by its day, as `versionName` of `@reviewr/reconcile` does. */
 const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
 
+/** What produced the session's result: "Keep mine" (the text in the field then) or a merge. */
+export type ConfirmAction = 'keepMine' | 'merge';
+
 /** What the app keeps for an open document, outside its screen: the autosave, its reconciliation, the title. */
 export interface Entry {
   autosave: Autosave;
@@ -83,6 +86,8 @@ export interface Entry {
   users: number;
   /** A screen opened it and does not hold it yet: it is not dropped meanwhile. */
   opening: boolean;
+  /** The action of the last confirmation the session ran: what its `result` is, whatever was typed since. */
+  action?: ConfirmAction;
 }
 
 export interface Drafts {
@@ -379,14 +384,18 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
     saveVersion,
 
     async keepMine(id) {
-      const { autosave, session } = entryOf(id);
-      const state = autosave.getSnapshot();
-      if (state.status === 'conflict') await session.confirm(state.content);
+      const entry = entryOf(id);
+      const state = entry.autosave.getSnapshot();
+      if (state.status !== 'conflict' || entry.session.getSnapshot().running) return;
+      entry.action = 'keepMine';
+      await entry.session.confirm(state.content);
     },
 
     async merge(id, text) {
-      const { autosave, session } = entryOf(id);
-      if (autosave.getSnapshot().status === 'conflict') await session.confirm(text);
+      const entry = entryOf(id);
+      if (entry.autosave.getSnapshot().status !== 'conflict' || entry.session.getSnapshot().running) return;
+      entry.action = 'merge';
+      await entry.session.confirm(text);
     },
 
     canRestore,
