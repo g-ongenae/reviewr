@@ -10,6 +10,8 @@ export default [
       '@typescript-eslint/naming-convention': 'off',
       'jsdoc/require-jsdoc': 'off',
       'no-magic-numbers': 'off',
+      // A spec holds its fake server and every case of one module.
+      'max-lines': 'off',
     },
   },
   {
