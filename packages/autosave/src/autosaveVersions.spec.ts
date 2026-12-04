@@ -4,6 +4,9 @@ import { createVersionQueue, type VersionQueue, type VersionRequest, type Versio
 
 type Mode = 'up' | 'down' | 'lost';
 
+/** More requests than any case sends. */
+const maxRequests = 100;
+
 /**
  * A fake API with the rules of `PUT /documents/:id/draft` and `POST /documents/:id/revisions` (idempotency key
  * included). Each request takes the next mode of `next`, or `down` while `down` is set, `up` otherwise: `down` fails
@@ -20,6 +23,10 @@ const fakeApi = () => {
     next: [] as Mode[],
     down: false,
     arrives: (_input: Draft | VersionRequest): void => undefined,
+    /** Called once a request is applied, before its answer is delivered. */
+    answered: (_input: Draft | VersionRequest, _answer: unknown): void => undefined,
+    /** Set when more requests were sent than any case needs: a loop fails an assertion instead of never ending. */
+    overflowed: false,
     sent: [] as (Draft | VersionRequest)[],
     overlapped: false,
   };
@@ -28,6 +35,10 @@ const fakeApi = () => {
 
   const request = async <T>(input: Draft | VersionRequest, apply: () => T): Promise<T> => {
     server.overlapped ||= inFlight;
+    if (server.sent.length >= maxRequests) {
+      server.overflowed = true;
+      throw new Error('too many requests');
+    }
     inFlight = true;
     server.sent.push(input);
     await Promise.resolve();
@@ -39,6 +50,7 @@ const fakeApi = () => {
       throw new Error('unreachable');
     }
     const answer = apply();
+    server.answered(input, answer);
     inFlight = false;
     if (mode === 'lost') {
       throw new Error('answer lost');
@@ -140,6 +152,7 @@ describe('createAutosave with a version queue', () => {
   afterEach(() => {
     autosave.dispose();
     expect(api.server.overlapped).toBe(false);
+    expect(api.server.overflowed).toBe(false);
     // Never saved while a version waits.
     expect(states.filter((state) => state.status === 'saved' && (state.versions?.waiting ?? 0) > 0)).toEqual([]);
     vi.useRealTimers();
@@ -386,28 +399,14 @@ describe('createAutosave with a version queue', () => {
     expect(texts()).toEqual(['Once', 'V']);
   });
 
-  it('settles an unknown draft save without sending a refused text again, then runs the versions', async () => {
-    api.server.tooLarge.add('Huge');
-    autosave.edit('Huge');
-    expect(await autosave.flush()).toBe('rejected');
-    autosave.edit('B');
-    api.server.next = ['lost'];
-    expect(await autosave.flush()).toBe('failed');
-    autosave.edit('Huge');
-    queue.enqueue('V');
-
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(texts()).toEqual(['Once', 'V']);
-    expect(api.server.sent.filter((input) => !isVersionRequest(input) && input.content === 'Huge')).toHaveLength(1);
-    expect(autosave.getSnapshot()).toMatchObject({ status: 'rejected', content: 'Huge', versions: { waiting: 0 } });
-  });
-
   it('reads the queue itself when a listener before it hands a read to the machine', async () => {
     autosave.dispose();
     queue = createVersionQueue({ saveDraft: api.saveDraft, createVersion: api.createVersion, newKey: () => 'key' });
     let read: Draft | undefined;
     queue.subscribe(() => {
-      if (read !== undefined) {autosave.refresh(read);}
+      if (read !== undefined) {
+        autosave.refresh(read);
+      }
     });
     autosave = createAutosave({
       base: { content: 'Once', draftVersion: 1 },
@@ -568,6 +567,30 @@ describe('createAutosave with a version queue', () => {
       expect(api.server.draft.content).toBe('Merged');
     });
 
+    it('answers disposed to a flush it calls when a subscriber disposes the machine as it catches up', async () => {
+      let outcome: string | undefined;
+      autosave.subscribe(() => autosave.dispose());
+      listener = () => {
+        void autosave.flush().then((settled) => {
+          outcome = settled;
+        });
+      };
+      queue.enqueue('V');
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(outcome).toBe('disposed');
+    });
+
+    it('holds a version queued in a conflict before a dispose it calls', async () => {
+      api.elsewhere('Theirs');
+      autosave.edit('Mine');
+      expect(await autosave.flush()).toBe('conflict');
+      listener = () => autosave.dispose();
+      queue.enqueue('V');
+
+      expect(queue.getSnapshot()).toMatchObject({ waiting: [], held: [{ text: 'V', reason: 'conflict' }] });
+    });
+
     it('never reads saved with a version just queued', () => {
       const read: AutosaveState[] = [];
       listener = () => read.push(autosave.getSnapshot());
@@ -577,64 +600,15 @@ describe('createAutosave with a version queue', () => {
     });
   });
 
-  describe('the re-save of the confirmed text after an unknown save, with a refused local text', () => {
-    /** `Huge` refused, the save of `B` lost, then `Huge` again. Awaited by each test: Hermes runs synchronous hooks only. */
-    const refusedThenUnknown = async () => {
-      api.server.tooLarge.add('Huge');
-      autosave.edit('Huge');
-      expect(await autosave.flush()).toBe('rejected');
-      autosave.edit('B');
-      api.server.next = ['lost'];
-      expect(await autosave.flush()).toBe('failed');
-      autosave.edit('Huge');
-    };
-
-    it("shows the conflict its 409 meets with another device's draft", async () => {
-      await refusedThenUnknown();
-      api.elsewhere('Theirs');
-      queue.enqueue('V');
-      expect(await autosave.flush()).toBe('conflict');
-      expect(autosave.getSnapshot()).toMatchObject({ status: 'conflict', server: { content: 'Theirs' } });
-      expect(queue.getSnapshot().held).toMatchObject([{ text: 'V', reason: 'conflict' }]);
-    });
-
-    it('settles no flush on the old refusal while it is out', async () => {
-      await refusedThenUnknown();
-      queue.enqueue('V');
-      const outcomes: string[] = [];
-      api.server.arrives = (input) => {
-        if (!isVersionRequest(input) && input.content === 'Once') {
-          void autosave.flush().then((outcome) => outcomes.push(`second ${outcome}, ${texts().length}`));
-        }
-      };
-      const first = await autosave.flush();
-      await vi.advanceTimersByTimeAsync(0);
-
-      expect(first).toBe('rejected');
-      expect(outcomes).toEqual(['second rejected, 2']);
-      expect(texts()).toEqual(['Once', 'V']);
-    });
-
-    it('stops, without sending it again, when the confirmed text itself is refused', async () => {
-      await refusedThenUnknown();
-      api.server.tooLarge.add('Once');
-      queue.enqueue('V');
-      const sent = api.server.sent.length;
-      expect(await autosave.flush()).toBe('rejected');
-      await vi.advanceTimersByTimeAsync(60_000);
-
-      expect(api.server.sent.slice(sent)).toEqual([{ content: 'Once', draftVersion: 1 }]);
-      expect(queue.getSnapshot().waiting).toHaveLength(1);
-    });
-  });
-
   it("drops a run's conflict when a newer read holds the local text", async () => {
     autosave.edit('V');
     queue.enqueue('V');
     autosave.edit('Mine');
     api.elsewhere('Theirs');
-    api.server.arrives = (input) => {
+    // The 409 carries `Theirs@2`; before it is delivered, another device writes `Mine` and a read brings it.
+    api.server.answered = (input, answer) => {
       if (!isVersionRequest(input) && input.content === 'V') {
+        expect(answer).toEqual({ kind: 'conflict', server: { content: 'Theirs', draftVersion: 2 } });
         api.elsewhere('Mine');
         autosave.refresh({ content: 'Mine', draftVersion: 3 });
       }
@@ -643,5 +617,35 @@ describe('createAutosave with a version queue', () => {
     expect(await autosave.flush()).toBe('saved');
     expect(autosave.getSnapshot()).toMatchObject({ status: 'saved', base: { content: 'Mine', draftVersion: 3 } });
     expect(queue.getSnapshot().held).toMatchObject([{ text: 'V', reason: 'conflict' }]);
+  });
+
+  it('leaves the versions waiting behind an unknown save while the local text is refused, until it changes', async () => {
+    api.server.tooLarge.add('Huge');
+    autosave.edit('Huge');
+    expect(await autosave.flush()).toBe('rejected');
+    autosave.edit('B');
+    api.server.next = ['down'];
+    expect(await autosave.flush()).toBe('failed');
+    autosave.edit('Huge');
+    queue.enqueue('V');
+    const sent = api.server.sent.length;
+
+    // Known limit: the refused text is never sent again, and the unknown save is not settled without it.
+    expect(await autosave.flush()).toBe('rejected');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.server.sent).toHaveLength(sent);
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'rejected', versions: { waiting: 1 } });
+
+    // An accepted text: its save settles the unknown one, then the version, then the text again on what it confirmed.
+    autosave.edit('Accepted');
+    expect(await autosave.flush()).toBe('saved');
+    expect(api.server.sent.slice(sent)).toMatchObject([
+      { content: 'Accepted', draftVersion: 1 },
+      { content: 'V', draftVersion: 2 },
+      { idempotencyKey: 'key-1' },
+      { content: 'Accepted', draftVersion: 3 },
+    ]);
+    expect(texts()).toEqual(['Once', 'V']);
+    expect(api.server.draft).toEqual({ content: 'Accepted', draftVersion: 4 });
   });
 });

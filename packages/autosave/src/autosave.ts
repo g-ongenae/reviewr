@@ -224,30 +224,8 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
    */
   const runsVersions = () =>
     waiting() > 0 && !inFlight && server === undefined && !uncertain && refusal?.permanent !== true;
-  /** The write in flight is a run or a fence (below), which a refusal of the local text does not govern. */
-  let bypassing = false;
-  /** The next draft save is a fence. */
-  let fencing = false;
-  /**
-   * Whether the next write is a fence: versions wait behind a draft save of this machine whose outcome is unknown, and
-   * the local text is refused, so it cannot be sent again to settle it. The base's text is sent on the base's counter
-   * instead: it lands as a new counter, or its 409 says what the server holds.
-   */
-  const fences = () =>
-    uncertain &&
-    waiting() > 0 &&
-    !inFlight &&
-    server === undefined &&
-    refusal !== undefined &&
-    !refusal.permanent &&
-    isRefused(content) &&
-    // A refused fence is not sent again: the versions wait.
-    !isRefused(base.content);
-  /** What the next write is: a run of the queue, a fence, or the local text (undefined). */
-  const nextWrite = (): 'run' | 'fence' | undefined => {
-    if (runsVersions()) return 'run';
-    return fences() ? 'fence' : undefined;
-  };
+  /** A run of the queue is in flight: a refusal of the local text does not govern it. */
+  let running = false;
 
   const computeState = (): AutosaveState => {
     const common: CommonState =
@@ -341,12 +319,11 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     else if (refusal?.permanent === true) queue?.holdAll('deleted');
   };
 
-  /** Sends the next write: a run of the queue, a fence, or the local text as the draft. */
-  const send = (write: 'run' | 'fence' | undefined) => {
-    fencing = write === 'fence';
-    bypassing = write !== undefined;
-    if (write === 'run' && queue !== undefined) void runQueue(queue);
-    else void request({ content: fencing ? base.content : content, draftVersion: base.draftVersion }, editSeq);
+  /** Sends the next write: a run of the queue, or the local text as the draft. */
+  const send = (run: boolean) => {
+    running = run;
+    if (run && queue !== undefined) void runQueue(queue);
+    else void request({ content, draftVersion: base.draftVersion }, editSeq);
   };
 
   /**
@@ -362,9 +339,9 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     clearRefusal();
     holdIfStopped();
     // A refused local text does not stop the versions, nor a run in flight.
-    const write = nextWrite();
+    const run = runsVersions();
 
-    if (rejected && write === undefined && !(inFlight && bypassing)) {
+    if (rejected && !run && !running) {
       clearTimer();
       settleFlushes('rejected', true);
     } else if (server !== undefined) {
@@ -378,14 +355,14 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
       failures = 0;
       lastError = undefined;
       settleFlushes('saved', false);
-    } else if (write === undefined && refusal !== undefined && (refusal.permanent || isRefused(content))) {
+    } else if (!run && refusal !== undefined && (refusal.permanent || isRefused(content))) {
       clearTimer();
       rejected = true;
       settleFlushes('rejected', true);
     } else if (mode === 'now') {
       clearTimer();
       inFlight = true;
-      send(write);
+      send(run);
     } else if (mode === 'debounce' || timer === undefined) {
       // Also replaces a pending retry: a new edit retries earlier than the backoff would.
       schedule(debounceMs);
@@ -393,7 +370,7 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     update();
   };
 
-  const settle = (sent: Draft, seq: number, result: SaveResult, fence: boolean) => {
+  const settle = (sent: Draft, seq: number, result: SaveResult) => {
     switch (result.kind) {
       case 'saved': {
         const saved = result.content ?? sent.content;
@@ -422,15 +399,12 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
         keep(result.server);
         reconcile(sent.content);
         unknownText = undefined;
-        // A conflict a fence met is shown over the old refusal of the local text.
-        if (fence && server !== undefined) rejected = false;
         advance('now');
         return;
       case 'failed':
         failures++;
         uncertain = true;
-        // A fence sends the base's text, which is already this machine's: the text it settles stays the unknown one.
-        if (!fence) unknownText = sent.content;
+        unknownText = sent.content;
         lastError = result.error;
         settleFlushes('failed', true);
         schedule(retryDelayMs(failures));
@@ -452,7 +426,7 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
    */
   const runQueue = async (versions: VersionQueue) => {
     const result = await versions.run({ draft: base, head });
-    bypassing = false;
+    running = false;
     inFlight = false;
     if (disposed) return;
     base = result.confirmed.draft;
@@ -499,12 +473,9 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     } catch (error) {
       result = { kind: 'failed', error };
     }
-    const fence = fencing;
-    fencing = false;
-    bypassing = false;
     inFlight = false;
     if (disposed) return;
-    settle(sent, seq, result, fence);
+    settle(sent, seq, result);
   };
 
   /** The queue's state the machine last decided on. */
@@ -534,6 +505,8 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     flush() {
       if (disposed) return Promise.resolve('disposed');
       sync();
+      // A subscriber told of the catching up may have disposed the machine.
+      if (disposed) return Promise.resolve('disposed');
       const done = new Promise<FlushOutcome>((settle) => flushes.push({ seq: editSeq, settle }));
       advance('now');
       return done;
@@ -585,6 +558,8 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     },
 
     dispose() {
+      // A version queued before the disposal is held if the machine is stopped.
+      sync();
       if (disposed) return;
       disposed = true;
       unsubscribeQueue();
