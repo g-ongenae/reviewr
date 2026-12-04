@@ -4,6 +4,7 @@
  * It is framework-free on purpose. It knows nothing about HTTP, React or storage: it is given a `save` function and
  * timers, and exposes `edit`, `flush`, `resolve`, `dispose` and an observable state.
  */
+import type { VersionQueue } from './versionQueue.js';
 
 /** A draft as the server knows it: its content and the counter used to detect concurrent writes. */
 export interface Draft {
@@ -50,6 +51,11 @@ export interface AutosaveOptions {
   /** Delay before the `attempt`-th retry after a failure (1 for the first), in milliseconds. Defaults to 1s, 2s, 4s… up to 30s. */
   retryDelayMs?: (attempt: number) => number;
   timers?: Timers;
+  /**
+   * The queue of versions saved while the server is unreachable, and the document's head revision when the editor was
+   * opened. The machine runs the queue as its own write, from its base and the head, before it saves the local text.
+   */
+  versions?: { queue: VersionQueue; head: number };
 }
 
 interface CommonState {
@@ -57,6 +63,11 @@ interface CommonState {
   content: string;
   /** The last draft the server confirmed: what the local text is based on. */
   base: Draft;
+  /**
+   * With a queue only: the versions still waiting for the server, and the head revision the machine last knew of (a
+   * run that creates a version moves it). While a version waits, the status is never `saved`.
+   */
+  versions?: { waiting: number; head: number };
 }
 
 /**
@@ -150,6 +161,7 @@ const globalTimers: Timers = {
 
 const sameState = (a: AutosaveState, b: AutosaveState): boolean => {
   if (a.status !== b.status || a.content !== b.content || a.base !== b.base) return false;
+  if (a.versions?.waiting !== b.versions?.waiting || a.versions?.head !== b.versions?.head) return false;
   if (a.status === 'retrying' && b.status === 'retrying') return a.error === b.error && a.attempt === b.attempt;
   if (a.status === 'conflict' && b.status === 'conflict') return a.server === b.server;
   if (a.status === 'rejected' && b.status === 'rejected') return a.error === b.error && a.permanent === b.permanent;
@@ -159,6 +171,9 @@ const sameState = (a: AutosaveState, b: AutosaveState): boolean => {
 export const createAutosave = (options: AutosaveOptions): Autosave => {
   const { save, debounceMs = 1000, retryDelayMs = defaultRetryDelayMs, timers = globalTimers } = options;
 
+  const queue = options.versions?.queue;
+  /** The head revision, as the queue's runs confirmed it. */
+  let head = options.versions?.head ?? 0;
   let base = options.base;
   let content = base.content;
   /** Incremented on every edit, so a flush knows which edits it waits for. */
@@ -169,8 +184,10 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
   let timer: unknown;
   let failures = 0;
   /**
-   * A request failed, so whether the server holds `base` or what was sent (`unknownText`) is unknown. Until an answer
-   * or a newer confirmed draft says what the server holds, text equal to `base` is not known to be saved.
+   * A draft save failed, so whether the server holds `base` or what was sent (`unknownText`) is unknown. Until an answer
+   * or a newer confirmed draft says what the server holds, text equal to `base` is not known to be saved. A failed run
+   * of the queue leaves `uncertain` false, as the queue settles its own lost writes when it runs again, but its first
+   * waiting version's text becomes `unknownText`: its draft save may have landed, and a read may bring it back.
    */
   let uncertain = false;
   let unknownText: string | undefined;
@@ -197,11 +214,22 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
   const flushes: { seq: number; settle: (outcome: FlushOutcome) => void }[] = [];
   const listeners = new Set<() => void>();
 
-  /** Whether the local text still has to be sent for the server to hold it. */
-  const needsSave = () => uncertain || content !== base.content;
+  /** The number of versions waiting in the queue. */
+  const waiting = () => queue?.getSnapshot().waiting.length ?? 0;
+  /** Whether the local text still has to be sent for the server to hold it, or versions wait. */
+  const needsSave = () => uncertain || content !== base.content || waiting() > 0;
+  /**
+   * Whether the next write is a run of the queue: versions wait, the machine is not stopped, and no draft save of its
+   * own is unknown (the queue would take that text for another device's: the draft save goes first and settles it).
+   */
+  const runsVersions = () =>
+    waiting() > 0 && !inFlight && server === undefined && !uncertain && refusal?.permanent !== true;
+  /** A run of the queue is in flight: a refusal of the local text does not govern it. */
+  let running = false;
 
   const computeState = (): AutosaveState => {
-    const common = { content, base };
+    const common: CommonState =
+      queue === undefined ? { content, base } : { content, base, versions: { waiting: waiting(), head } };
     if (rejected && refusal !== undefined) {
       return { ...common, status: 'rejected', error: refusal.error, permanent: refusal.permanent };
     }
@@ -276,6 +304,28 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     }
   };
 
+  /** A refusal that is not permanent stops showing once the local text is no longer a refused one. */
+  const clearRefusal = () => {
+    if (rejected && refusal !== undefined && !refusal.permanent && !isRefused(content)) rejected = false;
+  };
+
+  /**
+   * Stopped on another device's draft or a deleted document: no waiting version may be written over what the writer
+   * reconciles next. Outside a write only, so that a run decides for the versions it sends.
+   */
+  const holdIfStopped = () => {
+    if (inFlight || waiting() === 0) return;
+    if (server !== undefined) queue?.holdAll('conflict');
+    else if (refusal?.permanent === true) queue?.holdAll('deleted');
+  };
+
+  /** Sends the next write: a run of the queue, or the local text as the draft. */
+  const send = (run: boolean) => {
+    running = run;
+    if (run && queue !== undefined) void runQueue(queue);
+    else void request({ content, draftVersion: base.draftVersion }, editSeq);
+  };
+
   /**
    * The one place that decides what comes next, and the only one that calls the text saved. `now` sends at once,
    * `debounce` (re)starts the debounce, `keep` leaves a pending timer as it is.
@@ -286,9 +336,12 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
   const advance = (mode: 'now' | 'debounce' | 'keep') => {
     if (disposed) return;
     if (!inFlight && server === undefined) reconcile();
-    if (rejected && refusal !== undefined && !refusal.permanent && !isRefused(content)) rejected = false;
+    clearRefusal();
+    holdIfStopped();
+    // A refused local text does not stop the versions, nor a run in flight.
+    const run = runsVersions();
 
-    if (rejected) {
+    if (rejected && !run && !running) {
       clearTimer();
       settleFlushes('rejected', true);
     } else if (server !== undefined) {
@@ -302,14 +355,14 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
       failures = 0;
       lastError = undefined;
       settleFlushes('saved', false);
-    } else if (refusal !== undefined && (refusal.permanent || isRefused(content))) {
+    } else if (!run && refusal !== undefined && (refusal.permanent || isRefused(content))) {
       clearTimer();
       rejected = true;
       settleFlushes('rejected', true);
     } else if (mode === 'now') {
       clearTimer();
       inFlight = true;
-      void request({ content, draftVersion: base.draftVersion }, editSeq);
+      send(run);
     } else if (mode === 'debounce' || timer === undefined) {
       // Also replaces a pending retry: a new edit retries earlier than the backoff would.
       schedule(debounceMs);
@@ -328,8 +381,8 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
         lastError = undefined;
         // A read kept meanwhile may hold the text sent (when the server saved another one): it is this machine's.
         reconcile(sent.content);
-        // Another text saved than the one sent: the edits it carried are not saved yet.
-        if (server === undefined && saved === sent.content) {
+        // Another text saved than the one sent: the edits it carried are not saved yet. Nor is anything while versions wait.
+        if (server === undefined && saved === sent.content && waiting() === 0) {
           savedSeq = Math.max(savedSeq, seq);
           settleFlushes('saved', false);
         }
@@ -367,6 +420,52 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     }
   };
 
+  /**
+   * Runs the queue from the base and the head. What the server confirmed is the base before the outcome is handled, also
+   * after a failure, so that the next request, a read and a 409 start from what the server holds.
+   */
+  const runQueue = async (versions: VersionQueue) => {
+    const result = await versions.run({ draft: base, head });
+    running = false;
+    inFlight = false;
+    if (disposed) return;
+    base = result.confirmed.draft;
+    head = result.confirmed.head;
+    unknownText = undefined;
+    if (result.kind !== 'failed') {
+      failures = 0;
+      lastError = undefined;
+    }
+    switch (result.kind) {
+      case 'done':
+        // The local text is sent next on what the run confirmed, if it differs.
+        advance('now');
+        return;
+      case 'failed':
+        failures++;
+        lastError = result.error;
+        unknownText = versions.getSnapshot().waiting[0]?.text;
+        settleFlushes('failed', true);
+        schedule(retryDelayMs(failures));
+        advance('keep');
+        return;
+      case 'conflict':
+        // The queue held its waiting versions; the local text stays. The newest draft the machine knows decides: a read
+        // newer than the conflict and holding a text of this machine is the base, not a conflict. A conflict shows over
+        // an old refusal of the local text.
+        keep(result.server);
+        reconcile();
+        if (server !== undefined) rejected = false;
+        advance('now');
+        return;
+      case 'deleted':
+        refusal = { error: result.error, permanent: true };
+        rejected = true;
+        advance('now');
+        return;
+    }
+  };
+
   const request = async (sent: Draft, seq: number) => {
     let result: SaveResult;
     try {
@@ -379,8 +478,24 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     settle(sent, seq, result);
   };
 
+  /** The queue's state the machine last decided on. */
+  let seenQueue = queue?.getSnapshot();
+  /**
+   * Brings the machine up to date with the queue: a version queued (or held) changes the state, one queued with nothing
+   * else to save needs a write, one queued in a conflict is held. Every entry point calls it first, since a listener of
+   * the queue called before the machine's may be calling.
+   */
+  const sync = () => {
+    if (queue === undefined || disposed || queue.getSnapshot() === seenQueue) return;
+    seenQueue = queue.getSnapshot();
+    advance('keep');
+  };
+  const unsubscribeQueue = queue?.subscribe(sync) ?? (() => undefined);
+  if (waiting() > 0) advance('keep');
+
   return {
     edit(next) {
+      sync();
       if (disposed || next === content) return;
       content = next;
       editSeq++;
@@ -389,12 +504,17 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
 
     flush() {
       if (disposed) return Promise.resolve('disposed');
+      sync();
+      // A subscriber told of the catching up may have disposed the machine.
+      if (disposed) return Promise.resolve('disposed');
       const done = new Promise<FlushOutcome>((settle) => flushes.push({ seq: editSeq, settle }));
       advance('now');
       return done;
     },
 
     resolve(next, confirmed) {
+      // A version queued in the conflict is held before the conflict is cleared.
+      sync();
       if (disposed || server === undefined) return;
       server = undefined;
       base = confirmed;
@@ -406,6 +526,7 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     },
 
     refresh(confirmed, keepText = false) {
+      sync();
       if (disposed || confirmed.draftVersion <= base.draftVersion) return;
       if (!keepText && snapshot.status === 'saved' && later === undefined) {
         // No local edits, nothing pending: the newer draft simply replaces the text.
@@ -424,7 +545,10 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
       advance('keep');
     },
 
-    getSnapshot: () => snapshot,
+    getSnapshot() {
+      sync();
+      return snapshot;
+    },
 
     subscribe(listener) {
       listeners.add(listener);
@@ -434,8 +558,11 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
     },
 
     dispose() {
+      // A version queued before the disposal is held if the machine is stopped.
+      sync();
       if (disposed) return;
       disposed = true;
+      unsubscribeQueue();
       clearTimer();
       settleFlushes('disposed', true);
       listeners.clear();

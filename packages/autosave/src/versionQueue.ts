@@ -18,8 +18,11 @@ export interface VersionRequest {
 
 /** What a `createVersion` call can answer. A rejected promise counts as `failed`. */
 export type VersionResult =
-  /** The draft's text is in the history: `revision` holds it (`savedRevision`), `head` is the document's head now. */
-  | { kind: 'created'; revision?: number; head: number }
+  /**
+   * The draft's text is in the history: `revision` holds it (`savedRevision`), `head` is the document's head now and
+   * `draft` its draft now. After a request sent again, that draft may be another device's.
+   */
+  | { kind: 'created'; revision?: number; head: number; draft: Draft }
   /** 409 `draft_conflict`: the draft moved since `draftVersion`. `server` is the server's draft. */
   | { kind: 'conflict'; server: Draft }
   /** 409 `stale_revision`: the head moved since `baseRevision`; `head` is the server's head. */
@@ -99,6 +102,11 @@ export interface VersionQueue {
   run(from: Confirmed): Promise<RunResult>;
   /** Drops a held version. */
   discard(id: string): void;
+  /**
+   * Holds every waiting version for `reason`: the caller stopped on another device's draft or a deleted document by a
+   * path of its own. Ignored during a run, which decides for the versions it sends.
+   */
+  holdAll(reason: 'conflict' | 'deleted'): void;
   getSnapshot(): VersionQueueState;
   /** Calls `listener` after every change. Returns the unsubscribe function. */
   subscribe(listener: () => void): () => void;
@@ -264,14 +272,16 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
         update(version.id, { sent });
         const result = await attempt(async () => options.createVersion(sent));
         if (result.kind === 'created') {
-          // The draft of the request: after a lost answer, the server's draft may be another device's by now.
-          const draft: Draft = { content: version.text, draftVersion: request.draftVersion };
-          confirmed = {
-            draft: draft.draftVersion < confirmed.draft.draftVersion ? confirmed.draft : draft,
-            head: result.head,
-          };
           const created: string = version.id;
           set({ ...state, waiting: state.waiting.filter((waiting) => waiting.id !== created) });
+          confirmed = { ...confirmed, head: result.head };
+          // The draft the server answered: after a request sent again, it may be another device's by now.
+          if (result.draft.content !== version.text && !ours(result.draft)) {
+            hold(state.waiting, 'conflict');
+
+            return end({ kind: 'conflict', server: result.draft });
+          }
+          confirmed = { ...confirmed, draft: result.draft };
           break;
         }
         const stop: RunResult | 'held' | undefined = stopOn(version, result);
@@ -344,6 +354,13 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
     }
   };
 
+  /** Holds every waiting version, outside a run. */
+  const holdAll = (reason: 'conflict' | 'deleted'): void => {
+    if (running === undefined && state.waiting.length > 0) {
+      hold(state.waiting, reason);
+    }
+  };
+
   /** Adds a listener. */
   const subscribe = (listener: () => void): (() => void) => {
     listeners.add(listener);
@@ -356,5 +373,5 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
   /** The current state. */
   const getSnapshot = (): VersionQueueState => state;
 
-  return { enqueue, run, discard, getSnapshot, subscribe };
+  return { enqueue, run, discard, holdAll, getSnapshot, subscribe };
 };
