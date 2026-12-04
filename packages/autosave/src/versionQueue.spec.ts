@@ -323,6 +323,29 @@ describe('createVersionQueue', () => {
     expect(queue.getSnapshot().held).toHaveLength(0);
   });
 
+  it('holds every waiting version when told from outside, but not during a run', async () => {
+    const { server, queue, from } = start();
+    queue.enqueue('One');
+    queue.enqueue('Two');
+    const run = queue.run(from);
+    queue.holdAll('conflict');
+    expect(queue.getSnapshot().held).toEqual([]);
+    expect(await run).toMatchObject({ kind: 'done' });
+
+    server.down = true;
+    queue.enqueue('Three');
+    queue.enqueue('Four');
+    queue.holdAll('deleted');
+    expect(queue.getSnapshot()).toMatchObject({
+      waiting: [],
+      held: [
+        { text: 'Three', reason: 'deleted' },
+        { text: 'Four', reason: 'deleted' },
+      ],
+    });
+    expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'One', 'Two']);
+  });
+
   it('makes one version of the same text queued twice in a row, under the last name given', () => {
     const { queue } = start();
     queue.enqueue('One', 'first');

@@ -99,6 +99,11 @@ export interface VersionQueue {
   run(from: Confirmed): Promise<RunResult>;
   /** Drops a held version. */
   discard(id: string): void;
+  /**
+   * Holds every waiting version for `reason`: the caller stopped on another device's draft or a deleted document by a
+   * path of its own. Ignored during a run, which decides for the versions it sends.
+   */
+  holdAll(reason: 'conflict' | 'deleted'): void;
   getSnapshot(): VersionQueueState;
   /** Calls `listener` after every change. Returns the unsubscribe function. */
   subscribe(listener: () => void): () => void;
@@ -344,6 +349,13 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
     }
   };
 
+  /** Holds every waiting version, outside a run. */
+  const holdAll = (reason: 'conflict' | 'deleted'): void => {
+    if (running === undefined && state.waiting.length > 0) {
+      hold(state.waiting, reason);
+    }
+  };
+
   /** Adds a listener. */
   const subscribe = (listener: () => void): (() => void) => {
     listeners.add(listener);
@@ -356,5 +368,5 @@ export const createVersionQueue = (options: VersionQueueOptions): VersionQueue =
   /** The current state. */
   const getSnapshot = (): VersionQueueState => state;
 
-  return { enqueue, run, discard, getSnapshot, subscribe };
+  return { enqueue, run, discard, holdAll, getSnapshot, subscribe };
 };
