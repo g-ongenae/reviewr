@@ -865,13 +865,15 @@ const keepPendingTitle = (queryClient: QueryClient, id: string, title: string) =
 };
 
 /**
- * Drops a document's machine without saving, for a document that no longer exists; the writer discards its texts. Not
- * while its queue holds a version, waiting or held: the writer has not seen those, and each leaves only by its own
- * discard (`discardVersion`), so nothing is dropped and reopening the document finds the entry.
+ * Drops a document's machine without saving, for a document that no longer exists; the writer discards its texts,
+ * with the held versions `versions` (their ids) they were shown. Not while its queue still holds a version, waiting or
+ * held: the writer has not seen that one (it was held or queued after the page showed the others), and each leaves only
+ * by its own discard, so nothing is dropped and the page shows what is left.
  */
-export const discardAutosave = (queryClient: QueryClient, id: string) => {
+export const discardAutosave = (queryClient: QueryClient, id: string, versions: readonly string[] = []) => {
   const registry = registryOf(queryClient);
   const entry = registry.get(id);
+  for (const versionId of versions) entry?.versions.discard(versionId);
   if (entry !== undefined && holdsVersions(entry)) return;
   entry?.autosave.dispose();
   registry.delete(id);
