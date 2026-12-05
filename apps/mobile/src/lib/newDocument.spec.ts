@@ -85,14 +85,6 @@ describe('createNewDocument', () => {
     expect((await create()).id).toBe('id-4');
   });
 
-  it('refuses with 422, not 410, the same id sent with another body once its document was deleted', async () => {
-    const { server, create } = setup();
-    expect((await create()).id).toBe('id-1');
-    server.gone = true;
-    server.creations.set('id-2', 'another body');
-    await expect(create()).rejects.toMatchObject({ status: 422 });
-  });
-
   it('keeps the id after a 404 or 410 the API did not answer as itself: the creation may have been made', async () => {
     const { server, create } = setup();
     server.lostAnswers = 1;
@@ -106,10 +98,10 @@ describe('createNewDocument', () => {
     expect([...server.creations.keys()]).toEqual(['id-1']);
   });
 
-  it('gives a document to open only from the answer of its creation, made once the document exists', async () => {
-    // The list screen opens, reads and saves only the document `create` resolves with (`app/index.tsx`): until the
-    // server answered the creation, the phone sends nothing else for that id, so no read of it can start before the
-    // document exists, and no late "not found" can reach it.
+  it('resolves only with the answer of its creation, made once the document exists', async () => {
+    // What this pins is `createNewDocument`: it resolves only on the server's answer to the creation, and sends
+    // nothing else for the id meanwhile. That the list screen opens the document only from that answer (its
+    // `onSuccess`, `app/index.tsx`) is not covered by a test: the screen has none.
     const { server, create } = setup();
     const opened: Document[] = [];
     const tap = () =>

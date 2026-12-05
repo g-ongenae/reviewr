@@ -28,6 +28,21 @@ describe('the fake API', () => {
     expect(isDocumentNotFound(error)).toBe(true);
   });
 
+  it('refuses with 422, not 410, a creation sent again on a deleted id with another body', async () => {
+    const server = FakeApi.draftOnly('', 'unused');
+    await server.createDocument({ id: 'new', content: '', draftOnly: true });
+    await server.deleteDocument('new');
+    const changed: unknown = await server
+      .createDocument({ id: 'new', content: 'another body', draftOnly: true })
+      .catch((caught: unknown) => caught);
+    expect(changed).toMatchObject({ status: 422 });
+    const same: unknown = await server
+      .createDocument({ id: 'new', content: '', draftOnly: true })
+      .catch((caught: unknown) => caught);
+    expect(same).toMatchObject({ status: 410 });
+    expect(isDocumentNotFound(same)).toBe(true);
+  });
+
   it('answers a missing revision without the code, which the History shows as before', async () => {
     const server = new FakeApi('text');
     const error: unknown = await server.getRevision('doc', 2).catch((caught: unknown) => caught);
