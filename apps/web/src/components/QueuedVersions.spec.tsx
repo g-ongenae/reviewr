@@ -32,6 +32,10 @@ let db: Map<string, Document>;
 let unreachable: boolean;
 /** While set, every write answers 503; reads go through. */
 let writesUnreachable: boolean;
+/** While set, a draft save is applied, then answered as an unreachable server would (503): its answer is lost. */
+let loseDraftAnswers: boolean;
+/** While set, a held version answer is the server's at the request, not at its release. */
+let answerAtRequest: boolean;
 /** While set, every version request fails as an unreachable server would (503); draft saves go through. */
 let failVersions: boolean;
 /** While set, every version request is refused for good (413, too large). */
@@ -60,6 +64,7 @@ const fakeApi = (method: string, path: string, body: unknown): Response => {
     }
     const saved = { ...draft, content: input.content, draftVersion: draft.draftVersion + 1 };
     db.set(document.id, { ...document, draft: saved });
+    if (loseDraftAnswers) return reply(503, { statusCode: 503, message: 'Unavailable' });
     return reply(200, saved);
   }
   if (method === 'POST' && sub === 'revisions') {
@@ -106,7 +111,7 @@ const open = async (id = 'doc-1') => {
 
 const status = () => screen.getByRole('status').textContent;
 const refused = 'The server refused this version: it is not in the history.';
-const deleted = 'The document was deleted before this version could be saved.';
+const deleted = 'The document was deleted with its history: this version is in no history now.';
 const type = (value: string) => fireEvent.change(screen.getByPlaceholderText('Start writing…'), { target: { value } });
 const queue = (text: string, name?: string) => act(() => void queueVersion(queryClient, 'doc-1', text, name));
 
@@ -138,6 +143,8 @@ beforeEach(() => {
   writesUnreachable = false;
   refuseVersions = false;
   failVersions = false;
+  loseDraftAnswers = false;
+  answerAtRequest = false;
   holdVersionAnswers = false;
   release = [];
   queryClient = createQueryClient();
@@ -154,7 +161,8 @@ beforeEach(() => {
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined;
     // A held answer is the server's at the moment it is released.
     if (holdVersionAnswers && method === 'POST' && path.endsWith('/revisions')) {
-      return new Promise<Response>((resolve) => release.push(() => resolve(fakeApi(method, path, body))));
+      const early = answerAtRequest ? fakeApi(method, path, body) : undefined;
+      return new Promise<Response>((resolve) => release.push(() => resolve(early ?? fakeApi(method, path, body))));
     }
     return Promise.resolve(fakeApi(method, path, body));
   });
@@ -200,8 +208,8 @@ describe('the versions waiting for the server, in the status', () => {
     queue('Il était une fois un phare, et la mer.', 'Trois');
     queue('Il était une fois un phare.', 'Quatre');
     await elapse(1000);
-    // The text on screen is still the draft the server confirmed.
-    expect(status()).toBe('Draft saved · 3 versions waiting for the server');
+    // The text on screen is the draft the server confirmed, but a failed write says nothing sure of the draft.
+    expect(status()).toBe('Retrying · 3 versions waiting for the server');
     type('Il était une fois un phare, la nuit.');
     await elapse(1000);
     expect(status()).toBe('Not saved · retrying · 3 versions waiting for the server');
@@ -211,16 +219,32 @@ describe('the versions waiting for the server, in the status', () => {
     expect(status()).toBe('Draft saved · changed since revision 6');
   });
 
-  it('says the draft is saved when its save landed and the version request failed', async () => {
+  it('does not call the draft saved when a write whose answer was lost may have put another text there', async () => {
+    await open();
+    // The save of B lands, its answer is lost; the writer goes back to A, the confirmed draft, and queues it.
+    loseDraftAnswers = true;
+    type('Il était une fois un phare.');
+    await elapse(1000);
+    expect(db.get('doc-1')?.draft?.content).toBe('Il était une fois un phare.');
+    type('Il était une fois.');
+    queue('Il était une fois.', 'Retour');
+    const state = entryOf(queryClient, 'doc-1')?.autosave.getSnapshot();
+    expect([state?.status, state?.content === state?.base.content]).toEqual(['retrying', true]);
+    expect(status()).toBe('Retrying · 1 version waiting for the server');
+  });
+
+  it('says neither "not saved" nor "saved" when the draft save landed and the version request failed', async () => {
     await open();
     type('Il était une fois un phare.');
     failVersions = true;
     queue('Il était une fois un phare.', 'Un');
     await elapse(1000);
     // The run saved the text as the draft, then its version request failed: the machine retries for the version.
+    // Not "Not saved": the draft is saved. Not "Draft saved" either: from its state alone, the machine cannot tell
+    // this from a failed draft write whose answer was lost (below).
     expect(db.get('doc-1')?.draft?.content).toBe('Il était une fois un phare.');
     expect(entryOf(queryClient, 'doc-1')?.autosave.getSnapshot().status).toBe('retrying');
-    expect(status()).toBe('Draft saved · 1 version waiting for the server');
+    expect(status()).toBe('Retrying · 1 version waiting for the server');
 
     // A text typed since is not on the server yet.
     type('Il était une fois un phare, la nuit.');
@@ -236,8 +260,7 @@ describe('the versions waiting for the server, in the status', () => {
     unreachable = true;
     queue('Il était une fois.', 'Avant');
     await elapse(1000);
-    // The text on screen is the draft the server confirmed: only the version waits.
-    expect(status()).toBe('Draft saved · 1 version waiting for the server');
+    expect(status()).toBe('Retrying · 1 version waiting for the server');
     const other = db.get('doc-1') as Document;
     db.set('doc-1', { ...other, draft: { content: 'Ailleurs.', draftVersion: 4, baseRevision: 2 } });
     unreachable = false;
@@ -369,7 +392,7 @@ describe('the versions waiting, in the editor', () => {
     await elapse(1000);
     const summary = screen.getByText('Show the version waiting for the server');
     expect(summary.closest('details')?.textContent).toContain(
-      'It is sent as soon as the server answers. It is kept only in this tab: a reload or a crash loses it.',
+      'It is kept only in this tab until the server takes it: a reload or a crash loses it.',
     );
     expect(listed()).toEqual([['Version “Avant”', undefined, 'Il était une fois.']]);
     expect(screen.queryByRole('button', { name: /^Discard/ })).toBeNull();
@@ -377,6 +400,35 @@ describe('the versions waiting, in the editor', () => {
     unreachable = false;
     await elapse(60_000);
     expect(document.querySelector('.held-texts')).toBeNull();
+  });
+
+  it('numbers a held and a waiting version that read the same', async () => {
+    await open();
+    refuseVersions = true;
+    queue('a refused version');
+    await elapse(1000);
+    refuseVersions = false;
+    unreachable = true;
+    queue('a waiting version');
+    await elapse(1000);
+    expect(listed().map(([label]) => label)).toEqual(['Unnamed version, 1 of 2', 'Unnamed version, 2 of 2']);
+  });
+
+  it('keeps them reachable when the document is reopened while the server cannot be read', async () => {
+    await holdTwo();
+    unreachable = true;
+    queue('a waiting version', 'Attente');
+    await open('doc-2');
+    queryClient.removeQueries({ queryKey: queryKeys.document('doc-1') });
+    await open('doc-1');
+    // The read is tried again a few times first.
+    await elapse(30_000);
+    expect(screen.getByText('This document will open as soon as the server is back.')).toBeTruthy();
+    expect(listed().map(([label, , text]) => [label, text])).toEqual([
+      ['Version “Big”', 'the first refused version'],
+      ['Unnamed version', 'the second refused version'],
+      ['Version “Attente”', 'a waiting version'],
+    ]);
   });
 });
 
@@ -456,6 +508,13 @@ describe('the versions held, on the recovery page of a deleted document', () => 
     expect(
       screen.getByRole('heading', { name: 'This document was deleted elsewhere' }).nextElementSibling?.textContent,
     ).toContain('The version below is kept only in this tab: a reload or a crash loses it.');
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    fireEvent.click(screen.getByRole('button', { name: 'Copy: Version “Avant”' }));
+    await elapse();
+    expect(writeText).toHaveBeenCalledWith('the text after it');
+    vi.unstubAllGlobals();
+    vi.stubGlobal('fetch', fetchMock);
 
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: 'Discard these copies' }));
@@ -495,6 +554,36 @@ describe('the versions held, on the recovery page of a deleted document', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Discard these copies' }));
     await elapse();
     expect(screen.getByText('Oh, no tale told here.')).toBeTruthy();
+  });
+
+  it('keeps a version whose creation is answered after a read found the document gone', async () => {
+    await open();
+    holdVersionAnswers = true;
+    answerAtRequest = true;
+    queue('Il était une fois.', 'Créée');
+    type('the text after it');
+    await elapse(1000);
+    // The server created the version; its answer is late. The document is deleted, and a read finds it gone.
+    expect(release).toHaveLength(1);
+    expect(db.get('doc-1')?.revision).toBe(3);
+    db.delete('doc-1');
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: queryKeys.document('doc-1') });
+    });
+    await elapse();
+    expect(listed().map(([label]) => label)).toEqual(['Your text', 'Version “Créée”']);
+
+    // The late answer says created: the version went with the document, so its text stays here.
+    holdVersionAnswers = false;
+    for (const answer of release.splice(0)) answer();
+    await elapse(1000);
+    expect(entryOf(queryClient, 'doc-1')?.versions.getSnapshot().held).toMatchObject([
+      { text: 'Il était une fois.', reason: 'deleted' },
+    ]);
+    expect(listed()).toEqual([
+      ['Your text', undefined, 'the text after it'],
+      ['Version “Créée”', deleted, 'Il était une fois.'],
+    ]);
   });
 
   it('discards nothing when a version was queued after the page was shown, and shows it', async () => {

@@ -40,7 +40,8 @@ export const holdReasonText = (reason: HoldReason): string => {
       // Its request may have landed with its answer lost: the server then made it.
       return 'The text was changed on another device before this version was confirmed. It may already be in the history: look there before you discard it.';
     case 'deleted':
-      return 'The document was deleted before this version could be saved.';
+      // Created or not, the version went with the document's history.
+      return 'The document was deleted with its history: this version is in no history now.';
   }
 };
 
@@ -80,8 +81,8 @@ export const HeldVersions = ({ id, fallbackFocus }: { id: string; fallbackFocus?
     else next.focus();
   });
   if (held.length === 0 && waiting.length === 0) return null;
-  const heldLabels = versionLabels(held);
-  const waitingLabels = versionLabels(waiting);
+  // Numbered together: a held and a waiting version can read the same.
+  const labels = versionLabels([...held, ...waiting]);
   return (
     <div className="held-texts" ref={box}>
       {held.length > 0 && (
@@ -93,7 +94,7 @@ export const HeldVersions = ({ id, fallbackFocus }: { id: string; fallbackFocus?
         </p>
       )}
       {held.map((version, place) => {
-        const label = heldVersionLabel(heldLabels, version.id);
+        const label = heldVersionLabel(labels, version.id);
         return (
           <HeldText key={version.id} label={label} note={holdReasonText(version.reason)} text={version.text} named>
             <button
@@ -116,11 +117,13 @@ export const HeldVersions = ({ id, fallbackFocus }: { id: string; fallbackFocus?
             Show the {waiting.length === 1 ? 'version' : `${waiting.length} versions`} waiting for the server
           </summary>
           <p>
-            {waiting.length === 1 ? 'It is' : 'They are'} sent as soon as the server answers.{' '}
-            {tabOnlyText(waiting.length)}
+            {/* No promise of when: a refused text on screen can keep them waiting with the server up (see the README). */}
+            {waiting.length === 1
+              ? 'It is kept only in this tab until the server takes it: a reload or a crash loses it.'
+              : 'They are kept only in this tab until the server takes them: a reload or a crash loses them.'}
           </p>
           {waiting.map((version) => (
-            <HeldText key={version.id} label={heldVersionLabel(waitingLabels, version.id)} text={version.text} named />
+            <HeldText key={version.id} label={heldVersionLabel(labels, version.id)} text={version.text} named />
           ))}
         </details>
       )}
