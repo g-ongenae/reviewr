@@ -1,6 +1,12 @@
-import { ApiError, NetworkError, type CreateDraftDocumentInput } from '@reviewr/shared';
+import {
+  ApiError,
+  isDocumentNotFound,
+  NetworkError,
+  type Document,
+  type CreateDraftDocumentInput,
+} from '@reviewr/shared';
 import { describe, expect, it } from 'vitest';
-import { FakeApi } from './fakeApi';
+import { FakeApi, uncodedNotFound } from './fakeApi';
 import { createNewDocument } from './newDocument';
 
 /** "New" on the list screen, on a fake server, with ids `id-1`, `id-2`… */
@@ -68,13 +74,66 @@ describe('createNewDocument', () => {
     await expect(create()).rejects.toBeDefined();
     // Deleted on another device before the creation was sent again: 410, then a new document.
     server.gone = true;
-    await expect(create()).rejects.toMatchObject({ status: 410 });
+    const gone: unknown = await create().catch((error: unknown) => error);
+    expect(gone).toMatchObject({ status: 410 });
+    expect(isDocumentNotFound(gone)).toBe(true);
     expect((await create()).id).toBe('id-2');
 
     // The same id used with another body: 422, then a new document.
     server.creations.set('id-3', 'another body');
     await expect(create()).rejects.toMatchObject({ status: 422 });
     expect((await create()).id).toBe('id-4');
+  });
+
+  it('refuses with 422, not 410, the same id sent with another body once its document was deleted', async () => {
+    const { server, create } = setup();
+    expect((await create()).id).toBe('id-1');
+    server.gone = true;
+    server.creations.set('id-2', 'another body');
+    await expect(create()).rejects.toMatchObject({ status: 422 });
+  });
+
+  it('keeps the id after a 404 or 410 the API did not answer as itself: the creation may have been made', async () => {
+    const { server, create } = setup();
+    server.lostAnswers = 1;
+    await expect(create()).rejects.toBeInstanceOf(NetworkError);
+    for (const answer of [uncodedNotFound.proxy(), uncodedNotFound.unknownRoute(), new ApiError(410, undefined)]) {
+      server.failing = answer;
+      await expect(create()).rejects.toBe(answer);
+    }
+    server.failing = undefined;
+    expect((await create()).id).toBe('id-1');
+    expect([...server.creations.keys()]).toEqual(['id-1']);
+  });
+
+  it('gives a document to open only from the answer of its creation, made once the document exists', async () => {
+    // The list screen opens, reads and saves only the document `create` resolves with (`app/index.tsx`): until the
+    // server answered the creation, the phone sends nothing else for that id, so no read of it can start before the
+    // document exists, and no late "not found" can reach it.
+    const { server, create } = setup();
+    const opened: Document[] = [];
+    const tap = () =>
+      create().then(
+        (document) => opened.push(document),
+        () => undefined,
+      );
+
+    server.lostAnswers = 1;
+    await tap();
+    expect(opened).toEqual([]);
+
+    server.paused = true;
+    const second = tap();
+    const third = tap();
+    await Promise.resolve();
+    expect(opened).toEqual([]);
+    server.paused = false;
+    server.release();
+    await Promise.all([second, third]);
+    expect(opened.map((document) => document.id)).toEqual(['id-1', 'id-1']);
+    expect(server.log).toEqual(['createDocument id-1', 'createDocument id-1']);
+    // Opened, the document is read: it exists.
+    expect((await server.getDocument()).id).toBe('id-1');
   });
 
   it('a tap while a creation is under way waits for it, and sends nothing more', async () => {
