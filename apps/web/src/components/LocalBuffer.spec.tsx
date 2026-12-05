@@ -21,7 +21,7 @@ import {
   type LocalBuffer,
   type LocalBufferOptions,
 } from '../autosave/localBuffer';
-import { abandonAutosave, entryOf } from '../autosave/useAutosave';
+import { abandonAutosave, entryOf, queueVersion } from '../autosave/useAutosave';
 import { createQueryClient } from '../queryClient';
 
 const fetchMock = vi.mocked(fetch);
@@ -553,6 +553,33 @@ describe('the local buffer, in one tab', () => {
     fireEvent.click(within(second.view.container).getByRole('button', { name: 'Discard these copies' }));
     await settle();
     expect(await stored()).toEqual([]);
+  });
+
+  it('keeps the text in the buffer when the recovery page discards nothing, a version being new to it', async () => {
+    lose = isDraftSave;
+    const first = await load();
+    type(first, 'Il veillait, seul.');
+    await elapse(1000);
+    await first.crash();
+    db.delete('doc-1');
+
+    lose = () => false;
+    const second = await load();
+    await elapse(1000);
+    expect(listed(second)).toEqual([['Your text', 'Il veillait, seul.']]);
+    // Queued while the confirmation is open: the page did not show it.
+    vi.spyOn(window, 'confirm').mockImplementation(() => {
+      void queueVersion(second.queryClient, 'doc-1', 'Une version.', 'Tard');
+      return true;
+    });
+    fireEvent.click(within(second.view.container).getByRole('button', { name: 'Discard these copies' }));
+    await settle();
+    expect(within(second.view.container).getByRole('alert').textContent).toContain('Nothing was discarded');
+    expect(listed(second)).toEqual([
+      ['Your text', 'Il veillait, seul.'],
+      ['Version “Tard”', 'Une version.'],
+    ]);
+    expect(await stored()).toEqual([['tab-2 doc-1', 'Il veillait, seul.']]);
   });
 
   it('holds a text that is its own base as a copy, and sends nothing, when the server moved', async () => {

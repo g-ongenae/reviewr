@@ -388,6 +388,9 @@ const entryFor = (
         baseRevision: baseRevision === 0 ? null : baseRevision,
       });
       reachability.reportSuccess();
+      // Answered after a read found the document gone: the version went with it, so its text is nowhere else. The
+      // queue holds it as for a deleted document, and the recovery page shows it until the writer discards it.
+      if (isGone(queryClient, id)) return { kind: 'rejected', error: new Error('Document deleted'), permanent: true };
       cacheDocument(queryClient, saved);
       void queryClient.invalidateQueries({ queryKey: queryKeys.documents, exact: true });
       void queryClient.invalidateQueries({ queryKey: queryKeys.revisions(id) });
@@ -901,6 +904,12 @@ const noCopies: readonly string[] = [];
 const copiesOf = (entry: Entry): readonly string[] => {
   const texts = [...new Set(entry.held.filter((text) => !text.origin).map((text) => text.content))];
   return texts.length === 0 ? noCopies : texts;
+};
+
+/** The copies other tabs left for the document `id`, as they are now (see `useKeptCopies`). */
+export const keptCopies = (queryClient: QueryClient, id: string): readonly string[] => {
+  const entry = registryOf(queryClient).get(id);
+  return entry === undefined ? noCopies : copiesOf(entry);
 };
 
 /** The texts of the copies other tabs left for a document, besides its local text (see `restore`). */
