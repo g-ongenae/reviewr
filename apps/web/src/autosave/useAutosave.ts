@@ -388,6 +388,9 @@ const entryFor = (
         baseRevision: baseRevision === 0 ? null : baseRevision,
       });
       reachability.reportSuccess();
+      // Answered after a read found the document gone: the version went with it, so its text is nowhere else. The
+      // queue holds it as for a deleted document, and the recovery page shows it until the writer discards it.
+      if (isGone(queryClient, id)) return { kind: 'rejected', error: new Error('Document deleted'), permanent: true };
       cacheDocument(queryClient, saved);
       void queryClient.invalidateQueries({ queryKey: queryKeys.documents, exact: true });
       void queryClient.invalidateQueries({ queryKey: queryKeys.revisions(id) });
