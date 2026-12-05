@@ -1,8 +1,9 @@
 import { createAutosave, type Autosave, type Draft, type SaveResult } from '@reviewr/autosave';
 import { createReconcileSession, type ReconcileSession, type SessionApi, type Side } from '@reviewr/reconcile';
 import type { CreateRevisionInput, Document, DocumentDraft, SavedVersion } from '@reviewr/shared';
-import { ApiError, conflictOf, isServerUnreachable } from '@reviewr/shared';
+import { ApiError, conflictOf, isDocumentNotFound, isServerUnreachable } from '@reviewr/shared';
 import type { LocalCopy } from './localCopy';
+import { isUncodedNotFound } from './notFound';
 import { createTitleSaver, type TitleSaver } from './title';
 
 /** The draft an editor opens on: the document's draft, or its saved content when it has none. */
@@ -14,25 +15,25 @@ export const draftOf = (document: Document): Draft => {
 /** 4xx statuses a later attempt can still get through: everything else in 4xx refuses the text sent. */
 const retryableClientErrors = new Set([408, 425, 429]);
 
-/** Statuses that say the document itself is gone: no text will ever be accepted. */
-const goneStatuses = new Set([404, 410]);
-
 /**
  * What a failed `saveDraft` means for the autosave: the other device's draft on a draft conflict, `rejected` when
- * sending the same text again cannot help (for good if the document was deleted), `failed` otherwise (network, 5xx).
+ * sending the same text again cannot help (for good if the API says the document does not exist), `failed` otherwise
+ * (network, 5xx, a 404 the API did not answer as itself: see `isUncodedNotFound`).
  */
 export const toSaveResult = (error: unknown): SaveResult => {
   const conflict = conflictOf(error);
   if (conflict?.code === 'draft_conflict') {
     return { kind: 'conflict', server: { content: conflict.draft.content, draftVersion: conflict.draft.draftVersion } };
   }
+  if (isDocumentNotFound(error)) return { kind: 'rejected', error, permanent: true };
   if (
     error instanceof ApiError &&
     error.status >= 400 &&
     error.status < 500 &&
-    !retryableClientErrors.has(error.status)
+    !retryableClientErrors.has(error.status) &&
+    !isUncodedNotFound(error)
   ) {
-    return { kind: 'rejected', error, permanent: goneStatuses.has(error.status) };
+    return { kind: 'rejected', error, permanent: false };
   }
   return { kind: 'failed', error };
 };
@@ -318,9 +319,9 @@ export const createDrafts = (options: DraftsOptions): Drafts => {
         onDocument(saved, 'text');
         return saved;
       } catch (error) {
-        // Kept when its answer was lost; any answer of the server ends its key, which would be refused with another
-        // request.
-        if (isServerUnreachable(error)) lostVersions.set(id, request);
+        // Kept when its answer was lost, or answered by something else than the API (a 404 without its code); any
+        // answer of the API ends its key, which would be refused with another request.
+        if (isServerUnreachable(error) || isUncodedNotFound(error)) lostVersions.set(id, request);
         else lostVersions.delete(id);
         const conflict = conflictOf(error);
         // The draft moved elsewhere: the local text stays, and is a conflict unless the draft holds it.

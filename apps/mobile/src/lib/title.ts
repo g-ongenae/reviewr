@@ -1,4 +1,5 @@
 import { ApiError, titleToSend } from '@reviewr/shared';
+import { isUncodedNotFound } from './notFound';
 
 /**
  * The title of an open document, saved on its own by a rename (no version), soon after the writer stops typing and
@@ -116,5 +117,9 @@ export const createTitleSaver = ({ initial, rename, debounceMs = 800, retryMs = 
   };
 };
 
-/** Whether the server refused a rename (a 4xx): sending the same title again cannot help, a changed one may. */
-const refused = (error: unknown): boolean => error instanceof ApiError && error.status < 500;
+/**
+ * Whether the server refused a rename (a 4xx): sending the same title again cannot help, a changed one may. Not a 404
+ * the API did not answer as itself (see `isUncodedNotFound`): that one is sent again later.
+ */
+const refused = (error: unknown): boolean =>
+  error instanceof ApiError && error.status < 500 && !isUncodedNotFound(error);

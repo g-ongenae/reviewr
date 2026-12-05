@@ -10,7 +10,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppDrafts } from './documentCache';
 import type { DraftsApi } from './drafts';
-import { FakeApi } from './fakeApi';
+import { FakeApi, uncodedNotFound } from './fakeApi';
 import { decodeText, encodeText, openLocalBuffer, type LocalBuffer, type SqlDatabase } from './localBuffer';
 import { nodeSqlDatabase } from './nodeSqlDatabase';
 import { queryKeys } from './queryKeys';
@@ -294,6 +294,28 @@ describe('the local buffer, from the editor', () => {
     expect(restored()).toMatchObject({ status: 'saved', content: 'Written offline' });
     expect(server.draft).toMatchObject({ content: 'Written offline', draftVersion: 2 });
     await second.copy.settled();
+    expect(stored()).toBeUndefined();
+  });
+
+  it('keeps a text a 404 without the API’s code answered, and drops it once the server saved it', async () => {
+    const server = new FakeApi('A');
+    const app = start(server);
+    const { entry, state } = await app.show();
+    server.failing = uncodedNotFound.proxy();
+    entry.autosave.edit('Through a proxy');
+    await wait(debounceMs);
+    expect(state().status).toBe('retrying');
+    await app.copy.settled();
+    expect(stored()?.content).toBe('Through a proxy');
+    // A read answered the same way leaves it on the phone too.
+    await expect(app.fetch()).rejects.toBe(server.failing);
+    expect(stored()?.content).toBe('Through a proxy');
+
+    server.failing = undefined;
+    await wait(60_000);
+    expect(state()).toMatchObject({ status: 'saved', content: 'Through a proxy' });
+    expect(server.draft.content).toBe('Through a proxy');
+    await app.copy.settled();
     expect(stored()).toBeUndefined();
   });
 
