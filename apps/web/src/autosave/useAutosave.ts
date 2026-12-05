@@ -903,6 +903,12 @@ const copiesOf = (entry: Entry): readonly string[] => {
   return texts.length === 0 ? noCopies : texts;
 };
 
+/** The copies other tabs left for the document `id`, as they are now (see `useKeptCopies`). */
+export const keptCopies = (queryClient: QueryClient, id: string): readonly string[] => {
+  const entry = registryOf(queryClient).get(id);
+  return entry === undefined ? noCopies : copiesOf(entry);
+};
+
 /** The texts of the copies other tabs left for a document, besides its local text (see `restore`). */
 export const useKeptCopies = (id: string): readonly string[] => {
   const queryClient = useQueryClient();

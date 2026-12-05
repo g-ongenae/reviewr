@@ -70,14 +70,16 @@ const textStatus = (state: AutosaveState, revision: number, changedSinceVersion:
 
 /**
  * What the toolbar says about the text: whether it is on the server, and whether it differs from the last version.
- * While versions wait for the server it says how many, after the text's state (never `saved` then); the writer's text,
- * when it is the one the server confirmed, is not called unsaved for them.
+ * While versions wait for the server it says how many, after the text's state (never `saved` then). The machine is then
+ * `unsaved` or `retrying` for the versions alone when the text on screen is the draft the server confirmed: that text
+ * is said to be saved, as it is.
  */
 const statusText = (state: AutosaveState, revision: number, changedSinceVersion: boolean): string => {
   const waiting = state.versions?.waiting ?? 0;
   if (waiting === 0) return textStatus(state, revision, changedSinceVersion);
-  if (state.status === 'unsaved' && state.content === state.base.content) return waitingText(waiting);
-  return `${textStatus(state, revision, changedSinceVersion)} · ${waitingText(waiting)}`;
+  const draftSaved =
+    (state.status === 'unsaved' || state.status === 'retrying') && state.content === state.base.content;
+  return `${draftSaved ? 'Draft saved' : textStatus(state, revision, changedSinceVersion)} · ${waitingText(waiting)}`;
 };
 
 /** The title to send for what is typed, and to compare with the server's: null when blank (untitled). */
@@ -631,7 +633,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
           </div>
         )}
 
-        <HeldVersions id={document.id} />
+        <HeldVersions id={document.id} fallbackFocus={() => textField.current?.focus()} />
 
         {pages.length > 0 && (
           <div className="held-texts">

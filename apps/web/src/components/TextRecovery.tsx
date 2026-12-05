@@ -4,10 +4,17 @@ import type { ReactNode } from 'react';
 import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
 import { api, inlineError, queryKeys } from '../api';
 import type { Autosave, AutosaveState } from '../autosave/autosave';
-import { discardAutosave, newDocumentId, useKeptCopies, useQueuedVersions } from '../autosave/useAutosave';
+import {
+  discardAutosave,
+  entryOf,
+  keptCopies,
+  newDocumentId,
+  useKeptCopies,
+  useQueuedVersions,
+} from '../autosave/useAutosave';
 import { writeDocument } from '../documentCache';
 import { existingSession, type SessionState, type Side } from '../reconcile/session';
-import { heldVersionLabel, holdReasonText } from './QueuedVersions';
+import { holdReasonText, versionLabels } from './QueuedVersions';
 
 /** How a text a merge holds is labelled, after the side it came from. */
 export const earlierTextLabel = (side: Side): string =>
@@ -23,26 +30,33 @@ interface HeldTextProps {
   note?: string;
   /** Actions shown after "Copy". */
   children?: ReactNode;
+  /** "Copy" says which text in its accessible name: several of these can read the same otherwise. */
+  named?: boolean;
 }
 
 /** A text the writer could lose, read-only, with its label and a way to copy it. */
-export const HeldText = ({ label, text, note, children }: HeldTextProps) => {
+export const HeldText = ({ label, text, note, children, named = false }: HeldTextProps) => {
   const field = useRef<HTMLTextAreaElement>(null);
   const [copied, setCopied] = useState(false);
   const copy = () => {
     // Without the clipboard (an insecure origin, a refusal), the text is selected for the writer to copy.
-    const select = () => field.current?.select();
+    // A "Copied" left from an earlier copy would say this one worked.
+    const select = () => {
+      setCopied(false);
+      field.current?.select();
+    };
     if (navigator.clipboard === undefined) return select();
     navigator.clipboard.writeText(text).then(() => setCopied(true), select);
   };
+  const action = copied ? 'Copied' : 'Copy';
   return (
     <section className="held-text" aria-label={label}>
       <h3>{label}</h3>
       {note !== undefined && <p className="held-text-note">{note}</p>}
       <textarea ref={field} readOnly value={text} aria-label={label} rows={4} />
       <div className="held-text-actions">
-        <button type="button" onClick={copy}>
-          {copied ? 'Copied' : 'Copy'}
+        <button type="button" onClick={copy} aria-label={named ? `${action}: ${label}` : undefined}>
+          {action}
         </button>
         {children}
       </div>
@@ -136,21 +150,48 @@ export const DeletedDocument = ({
   });
 
   const copies = useKeptCopies(id);
-  const { held } = useQueuedVersions(id);
+  const queued = useQueuedVersions(id);
+  /** Why nothing was discarded at the last click, if so. */
+  const [notDiscarded, setNotDiscarded] = useState<string | undefined>(undefined);
   const texts = recoverableTexts(machine, sessionState, edited, copies);
-  if (texts.length === 0 && held.length === 0) return notFound;
+  // The waiting ones too: their document is gone, so they can never be created, and nothing else shows their text.
+  const versions = [...queued.held, ...queued.waiting];
+  if (texts.length === 0 && versions.length === 0) return notFound;
+  const labels = versionLabels(versions);
 
   /**
-   * Discards what the page shows: its texts, and the held versions it lists. A version held since this render is not
-   * shown yet, so it stays, with the document's texts: the page then shows what is left.
+   * Discards what the page shows, or nothing: its texts and the versions it lists. Anything this tab holds that the
+   * page did not show at the click (a version queued or held since, a copy taken over) keeps everything, and the page
+   * says so; the writer then sees it before discarding again.
    */
   const discard = () => {
     if (!window.confirm('Discard the copies this tab holds? This tab will no longer show them.')) return;
-    discardAutosave(
-      queryClient,
-      id,
-      held.map((version) => version.id),
+    const entry = entryOf(queryClient, id);
+    const now = entry?.versions.getSnapshot() ?? queued;
+    const shownIds = new Set(versions.map((version) => version.id));
+    const shownTexts = new Set(texts.map((item) => item.text));
+    const textsNow = recoverableTexts(
+      autosave.getSnapshot(),
+      session?.getSnapshot() ?? noSession,
+      entry?.edited ?? edited,
+      keptCopies(queryClient, id),
     );
+    if (
+      [...now.held, ...now.waiting].some((version) => !shownIds.has(version.id)) ||
+      textsNow.some((item) => !shownTexts.has(item.text))
+    ) {
+      setNotDiscarded('Nothing was discarded: this tab holds a copy that was not shown yet. It is listed below.');
+      return;
+    }
+    // A waiting version leaves only once held, which its run decides while one is in flight.
+    entry?.versions.holdAll('deleted');
+    if ((entry?.versions.getSnapshot().waiting.length ?? 0) > 0) {
+      setNotDiscarded(
+        'Nothing was discarded: a version is being sent to the server at this moment. Try again shortly.',
+      );
+      return;
+    }
+    discardAutosave(queryClient, id, [...shownIds]);
     onDiscarded();
   };
   const error = inlineError(create.error);
@@ -163,8 +204,15 @@ export const DeletedDocument = ({
         <p>
           The original document is gone. These are the copies of its text that this tab still holds: save what you want
           to keep as a new document, or copy it.
+          {versions.length > 0 &&
+            ` The ${versions.length === 1 ? 'version' : 'versions'} below ${versions.length === 1 ? 'is' : 'are'} kept only in this tab: a reload or a crash loses ${versions.length === 1 ? 'it' : 'them'}.`}
         </p>
         {error && <div className="banner error">Could not create the document: {error}</div>}
+        {notDiscarded && (
+          <div className="banner" role="alert">
+            {notDiscarded}
+          </div>
+        )}
         {texts.map(({ label, text }) => (
           <HeldText key={text} label={label} text={text}>
             <button type="button" disabled={create.isPending} onClick={() => create.mutate(text)}>
@@ -172,18 +220,28 @@ export const DeletedDocument = ({
             </button>
           </HeldText>
         ))}
-        {held.map((version) => (
-          <HeldText
-            key={version.id}
-            label={heldVersionLabel(version)}
-            note={holdReasonText(version.reason)}
-            text={version.text}
-          >
-            <button type="button" disabled={create.isPending} onClick={() => create.mutate(version.text)}>
-              {create.isPending && create.variables === version.text ? 'Saving…' : 'Save as a new document'}
-            </button>
-          </HeldText>
-        ))}
+        {versions.map((version) => {
+          const label = labels.get(version.id) ?? 'Unnamed version';
+          const action = create.isPending && create.variables === version.text ? 'Saving…' : 'Save as a new document';
+          return (
+            <HeldText
+              key={version.id}
+              label={label}
+              note={holdReasonText('reason' in version ? version.reason : 'deleted')}
+              text={version.text}
+              named
+            >
+              <button
+                type="button"
+                aria-label={`${action}: ${label}`}
+                disabled={create.isPending}
+                onClick={() => create.mutate(version.text)}
+              >
+                {action}
+              </button>
+            </HeldText>
+          );
+        })}
         <footer className="deleted-document-footer">
           <button type="button" className="danger" disabled={create.isPending} onClick={discard}>
             Discard these copies
