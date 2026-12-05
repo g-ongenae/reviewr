@@ -180,7 +180,7 @@ export const DeletedDocument = ({
       [...now.held, ...now.waiting].some((version) => !shownIds.has(version.id)) ||
       textsNow.some((item) => !shownTexts.has(item.text))
     ) {
-      setNotDiscarded('Nothing was discarded: this tab holds a copy that was not shown yet. It is listed below.');
+      setNotDiscarded('Nothing was discarded: this tab holds a copy that was not shown yet. It is listed above.');
       return;
     }
     // A waiting version leaves only once held, which its run decides while one is in flight.
@@ -208,11 +208,6 @@ export const DeletedDocument = ({
             ` The ${versions.length === 1 ? 'version' : 'versions'} below ${versions.length === 1 ? 'is' : 'are'} kept only in this tab: a reload or a crash loses ${versions.length === 1 ? 'it' : 'them'}.`}
         </p>
         {error && <div className="banner error">Could not create the document: {error}</div>}
-        {notDiscarded && (
-          <div className="banner" role="alert">
-            {notDiscarded}
-          </div>
-        )}
         {texts.map(({ label, text }) => (
           <HeldText key={text} label={label} text={text}>
             <button type="button" disabled={create.isPending} onClick={() => create.mutate(text)}>
@@ -242,6 +237,12 @@ export const DeletedDocument = ({
             </HeldText>
           );
         })}
+        {/* By the button, where the writer is looking. */}
+        {notDiscarded && (
+          <div className="banner" role="alert">
+            {notDiscarded}
+          </div>
+        )}
         <footer className="deleted-document-footer">
           <button type="button" className="danger" disabled={create.isPending} onClick={discard}>
             Discard these copies

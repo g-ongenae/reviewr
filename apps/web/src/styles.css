@@ -648,6 +648,10 @@ button.danger {
   margin-top: 0.9rem;
 }
 
+.waiting-versions:first-child {
+  margin-top: 0;
+}
+
 .waiting-versions summary {
   cursor: pointer;
   color: var(--muted);

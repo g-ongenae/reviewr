@@ -507,7 +507,7 @@ describe('the versions held, on the recovery page of a deleted document', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Discard these copies' }));
     await elapse();
     expect(screen.getByRole('alert').textContent).toBe(
-      'Nothing was discarded: this tab holds a copy that was not shown yet. It is listed below.',
+      'Nothing was discarded: this tab holds a copy that was not shown yet. It is listed above.',
     );
     expect(listed()).toEqual([
       ['Your text', undefined, 'the text after it'],
