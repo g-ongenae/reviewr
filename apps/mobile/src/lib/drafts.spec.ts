@@ -1,9 +1,9 @@
 import { randomUUID as newId } from 'node:crypto';
 import type { Document } from '@reviewr/shared';
-import { isServerUnreachable, NetworkError } from '@reviewr/shared';
+import { ApiError, isServerUnreachable, NetworkError } from '@reviewr/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDrafts, heldTexts, shownDocument } from './drafts';
-import { FakeApi } from './fakeApi';
+import { documentNotFound, FakeApi, uncodedNotFound } from './fakeApi';
 import { pendingMerge } from './mergeScreen';
 
 const debounceMs = 1000;
@@ -457,6 +457,77 @@ describe('createDrafts', () => {
       entry.autosave.edit('a short text');
       await wait(debounceMs);
       expect(state()).toMatchObject({ status: 'saved', content: 'a short text' });
+    });
+  });
+
+  describe('a 404 or 410 the API did not answer as itself', () => {
+    const answers: [string, () => ApiError][] = [
+      ['a proxy’s 404, with no body or an HTML page', uncodedNotFound.proxy],
+      ['the 404 of an unknown route', uncodedNotFound.unknownRoute],
+      ['a 410 without the code', () => new ApiError(410, undefined)],
+    ];
+
+    it.each(answers)(
+      'is not a deletion: %s keeps the text, is retried, and the next answer saves it',
+      async (_, answer) => {
+        const { server, drafts, entry, state } = setup();
+        const saveDraft = vi.spyOn(server, 'saveDraft');
+        server.failing = answer();
+        entry.autosave.edit('kept');
+        await wait(debounceMs);
+        expect(state()).toMatchObject({ status: 'retrying', content: 'kept' });
+        await wait(60_000);
+        expect(saveDraft.mock.calls.length).toBeGreaterThan(1);
+        expect(state()).toMatchObject({ status: 'retrying', content: 'kept' });
+        expect(drafts.canRestore('doc')).toBe(true);
+
+        server.failing = undefined;
+        await wait(60_000);
+        expect(state()).toMatchObject({ status: 'saved', content: 'kept' });
+        expect(server.draft.content).toBe('kept');
+      },
+    );
+
+    it('never stops the saving of a merge for good when it answers its last draft save', async () => {
+      const context = setup();
+      const { server, drafts, state } = context;
+      await conflict(context, 'theirs', 'mine');
+      // Both texts are kept as versions; the save of the merged text, last, gets the proxy's 404.
+      const saveDraft = server.saveDraft.bind(server);
+      let proxied = 0;
+      vi.spyOn(server, 'saveDraft').mockImplementation(async (id, input) => {
+        if (input.content === 'merged' && proxied++ === 0) throw uncodedNotFound.proxy();
+        return saveDraft(id, input);
+      });
+      await drafts.merge('doc', 'merged');
+      await wait();
+      expect(proxied).toBe(1);
+      expect(state()).not.toMatchObject({ status: 'rejected' });
+      expect(state().content).toBe('merged');
+      await wait(60_000);
+      expect(state()).toMatchObject({ status: 'saved', content: 'merged' });
+      expect(server.draft.content).toBe('merged');
+    });
+
+    it('is a deletion with the API’s code, a 410 as a 404: the text is kept, and nothing is sent again', async () => {
+      const { server, entry, state } = setup();
+      server.failing = documentNotFound(410, 'Document doc was deleted');
+      entry.autosave.edit('written after the deletion');
+      await wait(debounceMs);
+      expect(state()).toMatchObject({ status: 'rejected', permanent: true, content: 'written after the deletion' });
+      server.failing = undefined;
+      await wait(60_000);
+      expect(server.log).toEqual([]);
+    });
+
+    it('"Save version" keeps its key: the server may have made the version, the same request answers it', async () => {
+      const { server, drafts, entry } = setup();
+      const createRevision = vi.spyOn(server, 'createRevision').mockRejectedValueOnce(uncodedNotFound.proxy());
+      entry.autosave.edit('mine');
+      await expect(drafts.saveVersion('doc', 1)).rejects.toMatchObject({ status: 404 });
+      expect(await drafts.saveVersion('doc', 1)).toMatchObject({ revision: 2, content: 'mine' });
+      const [first, again] = createRevision.mock.calls.map(([, input]) => input);
+      expect(again).toEqual(first);
     });
   });
 
