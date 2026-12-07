@@ -22,6 +22,18 @@ const Icon = ({ color, size = 16, children }: { color: string; size?: number; ch
 
 export type IconProps = { color: string; size?: number };
 
+export const WarningIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <Path d="M10.3 4.9 2.7 18a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 4.9a2 2 0 0 0-3.4 0zM12 9v4m0 4h.01" />
+  </Icon>
+);
+
+export const CloseIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <Path d="m6 6 12 12M18 6 6 18" />
+  </Icon>
+);
+
 /** A commit line: the document's revisions. */
 export const HistoryIcon = (props: IconProps) => (
   <Icon {...props}>

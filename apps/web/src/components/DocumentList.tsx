@@ -2,6 +2,7 @@ import { displayTitle } from '@reviewr/shared';
 import { useQuery } from '@tanstack/react-query';
 import { api, inlineError, queryKeys } from '../api';
 import { formatDate } from '../format';
+import { ErrorBanner } from './ErrorBanner';
 
 interface Props {
   selectedId: string | undefined;
@@ -17,7 +18,14 @@ export const DocumentList = ({ selectedId, onSelect }: Props) => {
   if (documents.isError) {
     // When the server is unreachable the notification says so: leave the sidebar empty.
     const message = inlineError(documents.error);
-    return message === undefined ? null : <p className="error">Could not load documents: {message}</p>;
+    return message === undefined ? null : (
+      <ErrorBanner
+        key={documents.errorUpdatedAt}
+        title="Couldn’t load documents"
+        detail={message}
+        shortLabel="Document list unavailable"
+      />
+    );
   }
   if (documents.data.length === 0) {
     return <p className="muted">No documents yet.</p>;

@@ -4,6 +4,7 @@ import { randomUUID } from 'expo-crypto';
 import { router, Stack } from 'expo-router';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { ErrorBanner } from '@/components/ErrorBanner';
 import { ToolbarButton } from '@/components/ToolbarButton';
 import { api, apiUrl, inlineError, queryKeys } from '@/lib/api';
 import { formatDate } from '@/lib/format';
@@ -48,11 +49,23 @@ export default function DocumentListScreen() {
           ),
         }}
       />
-      {createError && <Text style={[styles.message, { color: theme.danger }]}>{createError}</Text>}
+      {createError !== undefined && (
+        <ErrorBanner
+          key={`create-${create.submittedAt}`}
+          title="Couldn’t create document"
+          detail={createError}
+          shortLabel="Document creation failed"
+        />
+      )}
       {documents.isPending ? (
         <ActivityIndicator style={styles.message} color={theme.accent} />
       ) : listError !== undefined ? (
-        <Text style={[styles.message, { color: theme.danger }]}>Could not load documents: {listError}</Text>
+        <ErrorBanner
+          key={`list-${documents.errorUpdatedAt}`}
+          title="Couldn’t load documents"
+          detail={listError}
+          shortLabel="Document list unavailable"
+        />
       ) : (
         <FlatList
           data={documents.data}
