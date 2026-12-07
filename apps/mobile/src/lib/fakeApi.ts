@@ -5,12 +5,34 @@ import type {
   DeleteDocumentInput,
   Document,
   DocumentDraft,
+  DocumentNotFoundBody,
   Revision,
   SaveDraftInput,
   SavedVersion,
 } from '@reviewr/shared';
 import { ApiError, NetworkError } from '@reviewr/shared';
 import type { DraftsApi } from './drafts';
+
+/** The API's answer for a document that does not exist: a 404, or the 410 of a creation sent again after a delete. */
+export const documentNotFound = (status: 404 | 410, message: string): ApiError => {
+  const body: DocumentNotFoundBody = {
+    statusCode: status,
+    error: status === 404 ? 'Not Found' : 'Gone',
+    code: 'document_not_found',
+    message,
+  };
+  return new ApiError(status, body);
+};
+
+/**
+ * 404s that are not the API speaking of the document, as the client rejects them: a proxy's, with no body or an HTML
+ * page (the client reads a body that is not JSON as none), and Nest's answer for an unknown route.
+ */
+export const uncodedNotFound: Record<'proxy' | 'unknownRoute', () => ApiError> = {
+  proxy: () => new ApiError(404, undefined),
+  unknownRoute: () =>
+    new ApiError(404, { statusCode: 404, error: 'Not Found', message: 'Cannot PUT /documents/doc/draft' }),
+};
 
 /**
  * For tests: a server holding one document, with the draft and revision rules of the API, and controllable answers.
@@ -162,14 +184,21 @@ export class FakeApi implements DraftsApi {
   async getRevision(documentId: string, revision: number): Promise<Revision> {
     await this.gate(`getRevision ${revision}`);
     const found = this.revisions.find((item) => item.revision === revision);
-    if (found === undefined) throw new ApiError(404, { statusCode: 404, message: 'Revision not found' });
+    if (found === undefined) {
+      throw new ApiError(404, {
+        statusCode: 404,
+        error: 'Not Found',
+        message: `Revision ${revision} of document ${documentId} not found`,
+      });
+    }
     const { title, createdAt } = this.document;
     return { documentId, revision, title, name: found.name ?? null, content: found.content, createdAt };
   }
 
   /**
    * Creates a draft-only document under the client's id, which becomes the document this server holds. The same
-   * creation sent again answers the document as it is now; another body is refused (422), a deleted id too (410).
+   * creation sent again answers the document as it is now, or the coded 410 once it was deleted; another body is
+   * refused (422), deleted or not, as the API does.
    */
   async createDocument(input: CreateDraftDocumentInput): Promise<Document> {
     await this.gate(`createDocument ${input.id}`, false);
@@ -179,10 +208,10 @@ export class FakeApi implements DraftsApi {
       this.creations.set(input.id, body);
       const { document, revisions } = FakeApi.draftOnly(input.content, input.id);
       Object.assign(this, { document, revisions, gone: false });
-    } else if (this.gone && this.document.id === input.id) {
-      throw new ApiError(410, { statusCode: 410, message: 'Document deleted' });
     } else if (taken !== body) {
       throw new ApiError(422, { statusCode: 422, message: 'Another creation used this id' });
+    } else if (this.gone && this.document.id === input.id) {
+      throw documentNotFound(410, `Document ${input.id} was deleted`);
     }
     if (this.lostAnswers > 0) {
       this.lostAnswers--;
@@ -221,7 +250,10 @@ export class FakeApi implements DraftsApi {
   private async gate(request: string, checkGone = true) {
     if (this.paused) await new Promise<void>((resume) => this.waiting.push(resume));
     if (this.failing !== undefined) throw this.failing;
-    if (checkGone && this.gone) throw new ApiError(404, { statusCode: 404, message: 'Document not found' });
+    // As the API: the 404 of a deleted document carries its code (a missing revision's does not, see `getRevision`).
+    if (checkGone && this.gone) {
+      throw documentNotFound(404, `Document ${this.document.id} not found`);
+    }
     this.log.push(request);
   }
 }

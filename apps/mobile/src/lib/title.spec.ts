@@ -1,5 +1,6 @@
 import { ApiError, NetworkError } from '@reviewr/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { documentNotFound, uncodedNotFound } from './fakeApi';
 import { createTitleSaver } from './title';
 
 const setup = (answer: (title: string | null) => Promise<unknown> = async () => undefined) => {
@@ -59,6 +60,32 @@ describe('createTitleSaver', () => {
     title.edit('Accepted');
     await vi.advanceTimersByTimeAsync(800);
     expect(title.getSnapshot().status).toBe('saved');
+  });
+
+  it('sends a rename again after a 404 the API did not answer as itself, as after a failure', async () => {
+    const answers = [uncodedNotFound.proxy(), uncodedNotFound.unknownRoute()];
+    const { rename, title } = setup(async () => {
+      const answer = answers.shift();
+      if (answer !== undefined) throw answer;
+    });
+    title.edit('Through a proxy');
+    await vi.advanceTimersByTimeAsync(800);
+    expect(title.getSnapshot().status).toBe('retrying');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(title.getSnapshot().status).toBe('retrying');
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(rename).toHaveBeenCalledTimes(3);
+    expect(title.getSnapshot()).toMatchObject({ value: 'Through a proxy', status: 'saved' });
+  });
+
+  it('waits for a change after the API said the document does not exist', async () => {
+    const { rename, title } = setup(async () => {
+      throw documentNotFound(404, 'Document doc not found');
+    });
+    title.edit('Deleted');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(rename).toHaveBeenCalledTimes(1);
+    expect(title.getSnapshot()).toMatchObject({ value: 'Deleted', status: 'refused' });
   });
 
   it('takes a title read from the server only when no edit is waiting', async () => {
