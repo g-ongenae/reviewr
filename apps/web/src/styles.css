@@ -607,6 +607,8 @@ button.danger {
 
 .held-text h3 {
   margin: 0;
+  /* A long name with no space (a pasted link) wraps instead of leaving the card. */
+  overflow-wrap: anywhere;
   font-size: 0.85rem;
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -616,6 +618,7 @@ button.danger {
 
 .held-text-note {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--muted);
   font-size: 0.9rem;
   line-height: 1.45;
@@ -639,6 +642,27 @@ button.danger {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 0.5rem;
+}
+
+.waiting-versions {
+  margin-top: 0.9rem;
+}
+
+.waiting-versions:first-child {
+  margin-top: 0;
+}
+
+.waiting-versions summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.waiting-versions > p {
+  margin: 0.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+  line-height: 1.45;
 }
 
 .deleted-document {

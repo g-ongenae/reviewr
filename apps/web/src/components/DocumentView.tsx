@@ -13,6 +13,7 @@ import {
 } from '../autosave/useAutosave';
 import { readDocument } from '../documentCache';
 import { Editor } from './Editor';
+import { HeldVersions } from './QueuedVersions';
 import { DeletedDocument, HeldText, keptCopyLabel } from './TextRecovery';
 
 interface Props {
@@ -145,6 +146,8 @@ export const DocumentView = ({
         ) : (
           <p className="error">Could not load this document: {message}</p>
         )}
+        {/* The versions this tab's queue has for it stay reachable while the editor cannot open. */}
+        <HeldVersions id={id} />
       </div>
     );
   }
