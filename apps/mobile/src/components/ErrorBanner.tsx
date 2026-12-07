@@ -59,6 +59,7 @@ export const ErrorBanner = ({ title, detail, shortLabel, visibility }: Props) =>
         onFocus={() => setShowLabel(!expanded)}
         onBlur={() => setShowLabel(false)}
         onLongPress={expanded ? undefined : () => setShowLabel(true)}
+        onPressOut={() => setShowLabel(false)}
         style={({ pressed }) => [styles.control, pressed && { backgroundColor: theme.errorBorder }]}
       >
         <Icon color={theme.errorInk} size={expanded ? 16 : 18} />

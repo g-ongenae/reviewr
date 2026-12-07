@@ -33,7 +33,7 @@ export const ErrorBanner = ({ title, detail, shortLabel }: Props) => {
           <WarningIcon />
         </span>
       )}
-      <div id={id} role="status" hidden={!expanded} className="error-banner-copy">
+      <div id={id} hidden={!expanded} className="error-banner-copy">
         <strong>{title}</strong>
         <span>{detail}</span>
       </div>

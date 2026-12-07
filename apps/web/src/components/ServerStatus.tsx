@@ -36,15 +36,15 @@ export const ServerStatus = ({ probeInterval = 5000, children }: Props) => {
 
   return (
     <>
-      {unreachable && (
-        <div className="server-banner">
+      <div className="server-banner" role="status" aria-live="polite">
+        {unreachable && (
           <ErrorBanner
             title="Server unreachable"
             detail="Keep writing, we’ll reconnect on our own."
             shortLabel="Offline"
           />
-        </div>
-      )}
+        )}
+      </div>
       <div className="toast-region" role="status" aria-live="polite">
         {children}
       </div>

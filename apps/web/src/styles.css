@@ -7,6 +7,10 @@
   --text: #18181b;
   --muted: #71717a;
   --danger: #dc2626;
+  --error-ink: #b91c1c;
+  --error-surface: #fef2f2;
+  --error-border: #fecaca;
+  --error-detail: #52525b;
   --warning-bg: #fef3c7;
   color-scheme: light dark;
   font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -21,6 +25,10 @@
     --border: #3f3f46;
     --text: #f4f4f5;
     --muted: #a1a1aa;
+    --error-ink: #fca5a5;
+    --error-surface: #321f23;
+    --error-border: #542b32;
+    --error-detail: #d4d4d8;
     --warning-bg: #422006;
   }
 }
@@ -769,15 +777,18 @@ button.danger {
   }
 }
 
+.list-banner:empty {
+  position: absolute;
+}
+
 .error-banner {
-  --error-ink: light-dark(#b91c1c, #fca5a5);
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: start;
   gap: 0.6rem;
   padding: 0.55rem 0.75rem;
-  border-bottom: 1px solid light-dark(#fecaca, #542b32);
-  background: light-dark(#fef2f2, #321f23);
+  border-bottom: 1px solid var(--error-border);
+  background: var(--error-surface);
 }
 
 .error-banner-symbol {
@@ -799,13 +810,24 @@ button.danger {
 .error-banner-copy span {
   margin-top: 0.1rem;
   font-size: 0.875rem;
-  color: light-dark(#52525b, #d4d4d8);
+  color: var(--error-detail);
 }
 
 .error-banner-collapsed {
   display: flex;
   justify-content: flex-end;
   padding-inline: 0.4rem;
+}
+
+.server-banner .error-banner-collapsed {
+  position: fixed;
+  inset-inline-end: 1rem;
+  inset-block-end: 1rem;
+  padding: 0;
+}
+
+.layout:has(.server-banner .error-banner-collapsed) {
+  --toast-offset: 3rem;
 }
 
 .error-banner-control {
@@ -815,14 +837,14 @@ button.danger {
   width: 2rem;
   height: 2rem;
   padding: 0;
-  color: light-dark(#b91c1c, #fca5a5);
+  color: var(--error-ink);
   background: transparent;
   border: 0;
 }
 
 .error-banner-control:hover,
 .error-banner-control:focus-visible {
-  background: light-dark(#b91c1c12, #fca5a51c);
+  background: color-mix(in srgb, var(--error-ink) 10%, transparent);
 }
 
 .error-banner-tooltip {
@@ -845,6 +867,10 @@ button.danger {
   display: block;
 }
 
+.server-banner .error-banner-tooltip {
+  inset-block: auto 100%;
+}
+
 @media (pointer: coarse) {
   .error-banner-control {
     width: 44px;
@@ -855,7 +881,7 @@ button.danger {
 .toast-region {
   position: fixed;
   right: 1.5rem;
-  bottom: 1.5rem;
+  bottom: calc(1.5rem + var(--toast-offset, 0rem));
   z-index: 10;
   display: flex;
   flex-direction: column;
@@ -936,7 +962,7 @@ button.danger {
   .toast-region {
     left: 1rem;
     right: 1rem;
-    bottom: 1rem;
+    bottom: calc(1rem + var(--toast-offset, 0rem));
     align-items: stretch;
   }
 
@@ -946,6 +972,6 @@ button.danger {
 
   /* The document list fills the screen: keep its version line, at the bottom, readable. */
   .layout:not(.sidebar-collapsed) .toast-region {
-    bottom: 2.5rem;
+    bottom: calc(2.5rem + var(--toast-offset, 0rem));
   }
 }

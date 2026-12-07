@@ -73,8 +73,9 @@ describe('ServerStatus', () => {
     expect(screen.queryByText(/status|502|Could not load/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss: Server unreachable' }));
-    expect(screen.queryByRole('status', { hidden: false })?.textContent).not.toContain('Server unreachable');
-    fireEvent.click(screen.getByRole('button', { name: 'Offline', expanded: false }));
+    const warning = screen.getByRole('button', { name: 'Offline', expanded: false });
+    expect(screen.getByText('Server unreachable').closest('[hidden]')?.id).toBe(warning.getAttribute('aria-controls'));
+    fireEvent.click(warning);
     expect(screen.getByRole('button', { name: 'Dismiss: Server unreachable', expanded: true })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss: Server unreachable' }));
 
