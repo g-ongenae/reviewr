@@ -7,10 +7,7 @@
   --text: #18181b;
   --muted: #71717a;
   --danger: #dc2626;
-  --error-ink: #b91c1c;
-  --error-surface: #fef2f2;
-  --error-border: #fecaca;
-  --error-detail: #52525b;
+  --error-ink: #dc2626;
   --warning-bg: #fef3c7;
   color-scheme: light dark;
   font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
@@ -25,10 +22,7 @@
     --border: #3f3f46;
     --text: #f4f4f5;
     --muted: #a1a1aa;
-    --error-ink: #fca5a5;
-    --error-surface: #321f23;
-    --error-border: #542b32;
-    --error-detail: #d4d4d8;
+    --error-ink: #f87171;
     --warning-bg: #422006;
   }
 }
@@ -75,18 +69,7 @@ button.danger {
 .layout {
   display: grid;
   grid-template-columns: 260px 1fr;
-  grid-template-rows: auto minmax(0, 1fr);
   height: 100vh;
-}
-
-.layout > .sidebar,
-.layout > .content {
-  grid-row: 2;
-}
-
-.server-banner {
-  grid-area: 1 / 1 / 2 / -1;
-  z-index: 1;
 }
 
 .layout.sidebar-collapsed {
@@ -777,111 +760,10 @@ button.danger {
   }
 }
 
-.list-banner:empty {
-  position: absolute;
-}
-
-.error-banner {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 0.6rem;
-  padding: 0.55rem 0.75rem;
-  border-bottom: 1px solid var(--error-border);
-  background: var(--error-surface);
-}
-
-.error-banner-symbol {
-  display: inline-flex;
-  margin-top: 0.22rem;
-  color: var(--error-ink);
-}
-
-.error-banner-copy strong,
-.error-banner-copy span {
-  display: block;
-  overflow-wrap: anywhere;
-}
-
-.error-banner-copy strong {
-  font-weight: 600;
-}
-
-.error-banner-copy span {
-  margin-top: 0.1rem;
-  font-size: 0.875rem;
-  color: var(--error-detail);
-}
-
-.error-banner-collapsed {
-  display: flex;
-  justify-content: flex-end;
-  padding-inline: 0.4rem;
-}
-
-.server-banner .error-banner-collapsed {
-  position: fixed;
-  inset-inline-end: 1rem;
-  inset-block-end: 1rem;
-  padding: 0;
-}
-
-.layout:has(.server-banner .error-banner-collapsed) {
-  --toast-offset: 3rem;
-}
-
-.error-banner-control {
-  display: inline-grid;
-  position: relative;
-  place-items: center;
-  width: 2rem;
-  height: 2rem;
-  padding: 0;
-  color: var(--error-ink);
-  background: transparent;
-  border: 0;
-}
-
-.error-banner-control:hover,
-.error-banner-control:focus-visible {
-  background: color-mix(in srgb, var(--error-ink) 10%, transparent);
-}
-
-.error-banner-tooltip {
-  display: none;
-  position: absolute;
-  z-index: 2;
-  inset-block-start: 100%;
-  inset-inline-end: 0;
-  padding: 0.25rem 0.55rem;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  background: var(--bg);
-  color: var(--text);
-  font-size: 0.8rem;
-  white-space: nowrap;
-}
-
-.error-banner-control:hover .error-banner-tooltip,
-.error-banner-control:focus-visible .error-banner-tooltip {
-  display: block;
-}
-
-.server-banner .error-banner-tooltip {
-  inset-block: auto 100%;
-}
-
-@media (pointer: coarse) {
-  .error-banner-control {
-    width: 44px;
-    height: 44px;
-  }
-}
-
 .toast-region {
   position: fixed;
   right: 1.5rem;
-  bottom: calc(1.5rem + var(--toast-offset, 0rem));
+  bottom: 1.5rem;
   z-index: 10;
   display: flex;
   flex-direction: column;
@@ -938,6 +820,131 @@ button.danger {
   font-size: 0.875rem;
 }
 
+/* An error on the notification card: a red edge and symbol, and a button to close it. */
+.error-card {
+  padding-right: 0.5rem;
+  border-left-color: var(--error-ink);
+  pointer-events: auto;
+}
+
+.error-card .toast-icon {
+  color: var(--error-ink);
+}
+
+.error-card .toast-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.error-card .toast-text span {
+  text-wrap: balance;
+}
+
+.error-card-close,
+.error-card-reopen {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.error-card-close {
+  margin: -0.35rem 0 -0.35rem 0.25rem;
+  color: var(--muted);
+}
+
+.error-card-close:hover,
+.error-card-close:focus-visible {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+/* What a closed card leaves: a red warning sign that names the error on hover and opens the card again. */
+.error-card-closed .toast-text[hidden] {
+  display: none;
+}
+
+.error-card-closed {
+  display: flex;
+  align-self: flex-end;
+  pointer-events: auto;
+}
+
+.error-card-reopen {
+  width: 2.25rem;
+  height: 2.25rem;
+  color: var(--error-ink);
+}
+
+.error-card-reopen:hover,
+.error-card-reopen:focus-visible {
+  background: color-mix(in srgb, var(--error-ink) 12%, transparent);
+}
+
+.error-card-tooltip {
+  position: absolute;
+  inset-block-end: calc(100% + 0.5rem);
+  inset-inline-end: 0;
+  display: none;
+  padding: 0.25rem 0.5rem;
+  border-radius: 6px;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px -4px rgb(0 0 0 / 0.2);
+}
+
+.error-card-reopen:hover .error-card-tooltip,
+.error-card-reopen:focus-visible .error-card-tooltip {
+  display: block;
+}
+
+/* In the sidebar, the card stands where the list would be. */
+.sidebar .error-card {
+  max-width: none;
+  gap: 0.5rem;
+  padding: 0.7rem 0.25rem 0.7rem 0.75rem;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.06);
+}
+
+.sidebar .error-card strong {
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+
+.sidebar .error-card .toast-text span {
+  font-size: 0.8rem;
+}
+
+.sidebar .error-card-closed {
+  align-self: flex-start;
+}
+
+.sidebar .error-card-tooltip {
+  inset-block: calc(100% + 0.5rem) auto;
+  inset-inline: 0 auto;
+}
+
+@media (pointer: coarse) {
+  .error-card-close,
+  .error-card-reopen {
+    width: 44px;
+    height: 44px;
+  }
+
+  .error-card-close {
+    margin-block: -0.7rem;
+  }
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;
@@ -962,7 +969,7 @@ button.danger {
   .toast-region {
     left: 1rem;
     right: 1rem;
-    bottom: calc(1rem + var(--toast-offset, 0rem));
+    bottom: 1rem;
     align-items: stretch;
   }
 
@@ -972,6 +979,6 @@ button.danger {
 
   /* The document list fills the screen: keep its version line, at the bottom, readable. */
   .layout:not(.sidebar-collapsed) .toast-region {
-    bottom: calc(2.5rem + var(--toast-offset, 0rem));
+    bottom: 2.5rem;
   }
 }

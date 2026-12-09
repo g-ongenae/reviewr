@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { useEffect, useSyncExternalStore } from 'react';
 import { api, queryKeys, reachability } from '../api';
-import { ErrorBanner } from './ErrorBanner';
+import { ErrorCard } from './ErrorCard';
 
 interface Props {
   /** How often to check whether the server is back, in milliseconds. */
@@ -35,19 +35,33 @@ export const ServerStatus = ({ probeInterval = 5000, children }: Props) => {
   }, [unreachable, queryClient]);
 
   return (
-    <>
-      <div className="server-banner" role="status" aria-live="polite">
-        {unreachable && (
-          <ErrorBanner
-            title="Server unreachable"
-            detail="Keep writing, we’ll reconnect on our own."
-            shortLabel="Offline"
-          />
-        )}
-      </div>
-      <div className="toast-region" role="status" aria-live="polite">
-        {children}
-      </div>
-    </>
+    <div className="toast-region" role="status" aria-live="polite">
+      {unreachable && (
+        <ErrorCard
+          title="Server unreachable"
+          detail="Keep writing, we’ll reconnect on our own."
+          shortLabel="Offline"
+          icon={
+            <svg
+              aria-hidden="true"
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              {/* "cloud-off" from Lucide (ISC licence). */}
+              <path d="m2 2 20 20" />
+              <path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193" />
+              <path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07" />
+            </svg>
+          }
+        />
+      )}
+      {children}
+    </div>
   );
 };

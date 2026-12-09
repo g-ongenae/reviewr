@@ -4,7 +4,7 @@ import { randomUUID } from 'expo-crypto';
 import { router, Stack } from 'expo-router';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ErrorBanner } from '@/components/ErrorBanner';
+import { ErrorCard } from '@/components/ErrorCard';
 import { ToolbarButton } from '@/components/ToolbarButton';
 import { api, apiUrl, inlineError, queryKeys } from '@/lib/api';
 import { formatDate } from '@/lib/format';
@@ -49,23 +49,18 @@ export default function DocumentListScreen() {
           ),
         }}
       />
-      {createError !== undefined && (
-        <ErrorBanner
-          key={`create-${create.submittedAt}`}
-          title="Couldn’t create document"
-          detail={createError}
-          shortLabel="Document creation failed"
-        />
-      )}
       {documents.isPending ? (
         <ActivityIndicator style={styles.message} color={theme.accent} />
       ) : listError !== undefined ? (
-        <ErrorBanner
-          key={`list-${documents.errorUpdatedAt}`}
-          title="Couldn’t load documents"
-          detail={listError}
-          shortLabel="Document list unavailable"
-        />
+        <View style={styles.listError}>
+          <ErrorCard
+            key={documents.errorUpdatedAt}
+            title="Couldn’t load documents"
+            detail={listError}
+            shortLabel="Document list unavailable"
+            placement="inline"
+          />
+        </View>
       ) : (
         <FlatList
           data={documents.data}
@@ -96,6 +91,17 @@ export default function DocumentListScreen() {
       <Text style={[styles.version, { color: theme.muted, paddingBottom: insets.bottom + 8 }]}>
         {formatBuildVersion(process.env.EXPO_PUBLIC_BUILD_VERSION)}
       </Text>
+      {createError !== undefined && (
+        // Where the notifications are, over the version line.
+        <View style={[styles.notification, { bottom: insets.bottom + 40 }]}>
+          <ErrorCard
+            key={create.submittedAt}
+            title="Couldn’t create document"
+            detail={createError}
+            shortLabel="Document creation failed"
+          />
+        </View>
+      )}
     </View>
   );
 }
@@ -103,6 +109,8 @@ export default function DocumentListScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   message: { padding: 24, textAlign: 'center' },
+  listError: { padding: 16 },
+  notification: { position: 'absolute', left: 16, right: 16, pointerEvents: 'box-none' },
   separator: { height: StyleSheet.hairlineWidth, marginLeft: 16 },
   item: { paddingHorizontal: 16, paddingVertical: 14, gap: 4 },
   title: { fontSize: 17, fontWeight: '500' },

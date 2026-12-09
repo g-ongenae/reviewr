@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe('ServerStatus', () => {
-  it('can dismiss and reopen the offline banner, and clears its warning icon after reconnecting', async () => {
+  it('shows a single "Server unreachable" toast instead of raw statuses, then hides it once the server is back', async () => {
     serve(badGateway);
     renderWithServerStatus(
       <>
@@ -72,12 +72,13 @@ describe('ServerStatus', () => {
     expect(screen.getAllByText('Server unreachable')).toHaveLength(1);
     expect(screen.queryByText(/status|502|Could not load/)).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss: Server unreachable' }));
+    // Closed, the card leaves a warning sign that opens it again.
+    fireEvent.click(screen.getByRole('button', { name: 'Close: Server unreachable' }));
     const warning = screen.getByRole('button', { name: 'Offline', expanded: false });
     expect(screen.getByText('Server unreachable').closest('[hidden]')?.id).toBe(warning.getAttribute('aria-controls'));
     fireEvent.click(warning);
-    expect(screen.getByRole('button', { name: 'Dismiss: Server unreachable', expanded: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss: Server unreachable' }));
+    expect(screen.getByRole('button', { name: 'Close: Server unreachable', expanded: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close: Server unreachable' }));
 
     serve(healthy);
 
@@ -95,15 +96,16 @@ describe('ServerStatus', () => {
     expect(screen.queryByText(/Failed to fetch|Could not load/)).toBeNull();
   });
 
-  it('uses a dismissible list banner for an API error', async () => {
+  it('keeps a readable inline message for errors the API answers itself, without the toast', async () => {
     serve((path) => (path === '/documents' ? new Response('', { status: 500 }) : healthy(path)));
     renderWithServerStatus(<DocumentList selectedId={undefined} onSelect={() => {}} />);
 
-    expect(await screen.findByText('Couldn’t load documents')).toBeTruthy();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByText('Couldn’t load documents')).toBeTruthy();
     expect(screen.getByText('The server ran into a problem. Please try again.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss: Couldn’t load documents' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close: Couldn’t load documents' }));
     fireEvent.click(screen.getByRole('button', { name: 'Document list unavailable' }));
-    expect(screen.getByRole('button', { name: 'Dismiss: Couldn’t load documents', expanded: true })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Close: Couldn’t load documents', expanded: true })).toBeTruthy();
     expect(screen.queryByText('Server unreachable')).toBeNull();
     expect(screen.queryByText(/status 500/)).toBeNull();
   });

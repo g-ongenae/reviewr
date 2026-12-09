@@ -22,15 +22,23 @@ const Icon = ({ color, size = 16, children }: { color: string; size?: number; ch
 
 export type IconProps = { color: string; size?: number };
 
+/** "triangle-alert" from Lucide (ISC licence). */
 export const WarningIcon = (props: IconProps) => (
   <Icon {...props}>
-    <Path d="M10.3 4.9 2.7 18a2 2 0 0 0 1.7 3h15.2a2 2 0 0 0 1.7-3L13.7 4.9a2 2 0 0 0-3.4 0zM12 9v4m0 4h.01" />
+    <Path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4m0 4h.01" />
+  </Icon>
+);
+
+/** "cloud-off" from Lucide (ISC licence). */
+export const CloudOffIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <Path d="m2 2 20 20M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07" />
   </Icon>
 );
 
 export const CloseIcon = (props: IconProps) => (
   <Icon {...props}>
-    <Path d="m6 6 12 12M18 6 6 18" />
+    <Path d="M18 6 6 18M6 6l12 12" />
   </Icon>
 );
 
