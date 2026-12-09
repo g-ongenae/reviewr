@@ -72,9 +72,18 @@ describe('ServerStatus', () => {
     expect(screen.getAllByText('Server unreachable')).toHaveLength(1);
     expect(screen.queryByText(/status|502|Could not load/)).toBeNull();
 
+    // Closed, the card leaves a warning sign that opens it again.
+    fireEvent.click(screen.getByRole('button', { name: 'Close: Server unreachable' }));
+    const warning = screen.getByRole('button', { name: 'Offline', expanded: false });
+    expect(screen.getByText('Server unreachable').closest('[hidden]')?.id).toBe(warning.getAttribute('aria-controls'));
+    fireEvent.click(warning);
+    expect(screen.getByRole('button', { name: 'Close: Server unreachable', expanded: true })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close: Server unreachable' }));
+
     serve(healthy);
 
     await waitFor(() => expect(screen.queryByText('Server unreachable')).toBeNull());
+    expect(screen.queryByRole('button', { name: 'Offline' })).toBeNull();
     // What failed while the server was down loads again.
     expect(await screen.findByText('The lighthouse keeper')).toBeTruthy();
   });
@@ -91,9 +100,12 @@ describe('ServerStatus', () => {
     serve((path) => (path === '/documents' ? new Response('', { status: 500 }) : healthy(path)));
     renderWithServerStatus(<DocumentList selectedId={undefined} onSelect={() => {}} />);
 
-    expect(
-      await screen.findByText('Could not load documents: The server ran into a problem. Please try again.'),
-    ).toBeTruthy();
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByText('Couldn’t load documents')).toBeTruthy();
+    expect(screen.getByText('The server ran into a problem. Please try again.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close: Couldn’t load documents' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Document list unavailable' }));
+    expect(screen.getByRole('button', { name: 'Close: Couldn’t load documents', expanded: true })).toBeTruthy();
     expect(screen.queryByText('Server unreachable')).toBeNull();
     expect(screen.queryByText(/status 500/)).toBeNull();
   });

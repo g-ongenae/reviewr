@@ -12,6 +12,8 @@ const light = {
   text: '#18181b',
   muted: '#71717a',
   danger: '#dc2626',
+  /** An error card's edge and symbol, and the warning sign a closed one leaves. */
+  errorInk: '#dc2626',
   warning: '#fef3c7',
   /** The merge screen's sides, as on the web: this device's changes on pink, the other device's on blue. */
   mineTint: '#fce7f3',
@@ -29,6 +31,7 @@ const dark: Theme = {
   border: '#3f3f46',
   text: '#f4f4f5',
   muted: '#a1a1aa',
+  errorInk: '#f87171',
   warning: '#422006',
   mineTint: '#4a1d34',
   theirs: '#60a5fa',
