@@ -6,7 +6,6 @@ import {
   describeError,
   displayTitle,
   isDocumentNotFound,
-  isServerUnreachable,
   revisionNameMaxLength,
   titleMaxLength,
   titleToSend,
@@ -14,18 +13,20 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
-import { api, describeFailure, inlineError, inlineFailure, isConflict, isUncodedNotFound, queryKeys } from '../api';
+import { api, describeFailure, inlineFailure, isConflict, isUncodedNotFound, queryKeys } from '../api';
 import type { AutosaveState } from '../autosave/autosave';
 import { deleteAsSeen } from '../autosave/autosave';
 import {
   cacheDocument,
   discardAutosave,
   discardCopy,
-  draftOf,
+  entryOf,
   isGone,
+  queueVersion,
   useAutosave,
   useKeptCopies,
   usePagesNotCreated,
+  useQueuedVersions,
 } from '../autosave/useAutosave';
 import { cacheRename, forgetDocumentSeen } from '../documentCache';
 import { ReconciliationView } from '../reconcile/ReconciliationView';
@@ -33,7 +34,6 @@ import { hiddenTexts, sessionFor, type Stop } from '../reconcile/session';
 import { cacheKeptVersion, restore, useRestore } from '../restore';
 import { setUnsavedChanges } from '../unsavedChanges';
 import { useLastRevisionBaseline, useTodayBaseline } from '../useTodayBaseline';
-import { sameTextMoved, settleVersionRequest, versionRequest } from '../versionRequest';
 import { RevisionHistory } from './RevisionHistory';
 import { HeldVersions, waitingText } from './QueuedVersions';
 import { earlierTextLabel, HeldText, keptCopyLabel } from './TextRecovery';
@@ -79,6 +79,8 @@ const textStatus = (state: AutosaveState, revision: number, changedSinceVersion:
 const statusText = (state: AutosaveState, revision: number, changedSinceVersion: boolean): string => {
   const waiting = state.versions?.waiting ?? 0;
   if (waiting === 0) return textStatus(state, revision, changedSinceVersion);
+  // The write in flight is the run of the queue (or the draft save it waits for), and nothing failed yet.
+  if (state.status === 'saving') return waiting === 1 ? 'Saving version…' : `Saving ${waiting} versions…`;
   const confirmed = state.content === state.base.content;
   const text =
     confirmed && state.status === 'unsaved'
@@ -103,40 +105,10 @@ const titleRetryMs = 5000;
 const refused = (error: unknown): boolean =>
   error instanceof ApiError && error.status < 500 && !isUncodedNotFound(error);
 
-/** How many times "Save version" sends its request for one reason (the head moved, or only the draft's counter). */
-const versionAttempts = 3;
-
-/** What "Save version" sends: the version's name, and the text on screen when the writer asked for it. */
-interface VersionRequest {
-  name: string | undefined;
-  text: string;
-}
-
-/** The text was changed before it was confirmed: the version would hold another text than the one asked for. */
-const textMoved = new Error('The text changed while the version was being saved');
-
-/** "Save version" could not save the draft first: the server is unreachable, or the draft's save is being retried. */
-const draftNotSaved = new Error('The draft could not be saved before the version');
-
-/** Why "Save version" created no version. What to do next depends on the draft's state now, not at the click. */
-const versionError = (error: unknown, draft: AutosaveState): string => {
-  if (error === draftNotSaved) {
-    // A retry got through since, or the writer typed again: nothing waits for the server any more.
-    if (draft.status !== 'retrying') {
-      return 'Version not saved: your text could not be saved at that moment. Save the version again.';
-    }
-    if (isServerUnreachable(draft.error)) {
-      return 'Version not saved: the server is unreachable. Your text is kept; save the version again once it is back.';
-    }
-    const detail = inlineError(draft.error);
-    return `Version not saved: your text could not be saved first${detail ? ` (${detail})` : ''}. It is kept and saved again on its own; save the version again once it is saved.`;
-  }
-  if (error === textMoved || conflictOf(error)?.code === 'draft_conflict') {
-    return 'The version was not saved: the text changed while it was being saved. Your text is saved as a draft: save the version again to keep it.';
-  }
-  const detail = inlineError(error);
-  return `The version could not be saved${detail ? ` (${detail})` : ''}. Your text is saved as a draft: try again.`;
-};
+/** "Save version" on a page not created yet: the creation did not get through, so no version could be queued. */
+const notCreated = new Error('The page is not created yet');
+const firstVersionNotSaved =
+  'Version not saved: this page is not on the server yet. Your text is kept and sent again on its own; save the version once it is saved.';
 
 /** What happened to a merged text that was not applied. */
 const stopText = (stop: Stop): string => {
@@ -228,69 +200,26 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
     return () => clearTimeout(timer);
   }, [isNew, title, titleEdit, titleDirty, rename.isPending, titleRetry, titleWaits, sendTitle, titleSent]);
 
+  /** The versions of this document waiting for the server, and those held (see `HeldVersions`). */
+  const queued = useQueuedVersions(document.id);
+  /** The text of the last version waiting: a click on the same text adds nothing (see `saveVersion`). */
+  const lastQueued = queued.waiting.at(-1)?.text;
+
   /**
-   * Saves a version: the draft first, then the server's draft of the counter the machine holds as confirmed becomes a
-   * revision. Text typed meanwhile is not part of it: the autosave saves it as a draft. When the draft cannot be
-   * saved, nothing more happens: the status says why.
+   * "Save version" on a page whose document does not exist yet: its first save is its creation, and only a document
+   * that exists has a queue. The text is saved first, which creates the document, then the version of the text at the
+   * click is queued as for any document. When the creation does not get through, nothing is queued and the writer is
+   * told (a conflict or a refused text has its own notice).
    */
-  const save = useMutation({
-    mutationFn: async ({ name, text }: VersionRequest): Promise<Document | undefined> => {
+  const firstVersion = useMutation({
+    mutationFn: async ({ name, text }: { name: string | undefined; text: string }) => {
       const flushed = await autosave.flush();
-      // Nothing is queued: the writer is told, and saves the version again. A conflict or a refused text has its own status.
-      if (flushed === 'failed') throw draftNotSaved;
-      if (flushed !== 'saved') return undefined;
-      // The flush may end on a later text, typed after the click and sent along with it: that one is not the version.
-      const { draftVersion: confirmedVersion, content: confirmed } = autosave.getSnapshot().base;
-      if (confirmed !== text) throw textMoved;
-      let draftVersion = confirmedVersion;
-      let baseRevision = document.revision;
-      let staleRevisions = 0;
-      let movedDrafts = 0;
-      for (;;) {
-        // A request whose answer was lost is sent again as it was: the version may exist (see `versionRequest`).
-        const input = versionRequest(queryClient, document.id, {
-          name,
-          draftVersion,
-          baseRevision: baseRevision === 0 ? null : baseRevision,
-        });
-        try {
-          const saved = await api.createRevision(document.id, input);
-          settleVersionRequest(queryClient, document.id, input);
-          return saved;
-        } catch (error) {
-          settleVersionRequest(queryClient, document.id, input, error);
-          const conflict = conflictOf(error);
-          // The head moved elsewhere, not the draft: that version stays in the history, and the draft is saved over it.
-          if (conflict?.code === 'stale_revision' && ++staleRevisions < versionAttempts) {
-            baseRevision = conflict.revision;
-            continue;
-          }
-          // Only the counter moved: the server's draft holds the very text asked for (see `sameTextMoved`).
-          if (sameTextMoved(conflict, text, draftVersion) && ++movedDrafts < versionAttempts) {
-            autosave.refresh(conflict.draft, true);
-            draftVersion = conflict.draft.draftVersion;
-            continue;
-          }
-          throw error;
-        }
-      }
-    },
-    // A request sent again answers the document as it is now: the head may be past the version, and the draft may
-    // have moved. Both are taken as from any read: a newer draft never replaces unsaved text.
-    onSuccess: async (saved) => {
-      if (saved === undefined) return;
-      // The answer may be older than a draft saved or a rename confirmed since the request started: those stay.
-      cacheDocument(queryClient, saved);
-      autosave.refresh(draftOf(saved));
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.documents, exact: true }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.revisions(saved.id) }),
-      ]);
-    },
-    onError: (error) => {
-      // The draft moved: the machine keeps the local text, and shows a conflict unless the draft holds that text.
-      const conflict = conflictOf(error);
-      if (conflict?.code === 'draft_conflict') autosave.refresh(conflict.draft, true);
+      if (flushed === 'failed') throw notCreated;
+      // A conflict or a refused text has its own notice; an editor gone has nobody to tell.
+      if (flushed !== 'saved') return;
+      if (!queueVersion(queryClient, document.id, text, name)) throw notCreated;
+      // Sent now, not after the debounce.
+      void autosave.flush();
     },
   });
 
@@ -303,12 +232,22 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
     setVersionName(undefined);
     nameButton.current?.focus();
   };
-  /** Saves the text on screen now as a version; the writer goes back to the text. */
+  /**
+   * Queues the text on screen now as a version, with its name: the document's machine creates it, at once or once the
+   * server is back. Text typed after the click is not part of it. The writer goes back to the text.
+   */
   const saveVersion = (name?: string) => {
     const trimmed = name?.trim().slice(0, revisionNameMaxLength);
+    const named = trimmed === '' ? undefined : trimmed;
     remove.reset();
     setDeleteRefused(undefined);
-    save.mutate({ name: trimmed === '' ? undefined : trimmed, text: content });
+    firstVersion.reset();
+    // A second click on the same text before this render saw the first one: the version is already queued.
+    const waiting = entryOf(queryClient, document.id)?.versions.getSnapshot().waiting;
+    if (waiting?.at(-1)?.text !== content) {
+      if (queueVersion(queryClient, document.id, content, named)) void autosave.flush();
+      else firstVersion.mutate({ name: named, text: content });
+    }
     if (versionName !== undefined) {
       setVersionName(undefined);
       textField.current?.focus();
@@ -388,12 +327,25 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
     const decision = deleteAsSeen({
       state,
       revision: document.revision,
-      writing: save.isPending || sessionState.running || restores.restoring !== undefined,
+      // A version waiting for the server is a version in progress.
+      writing:
+        firstVersion.isPending ||
+        queued.waiting.length > 0 ||
+        sessionState.running ||
+        restores.restoring !== undefined,
     });
+    // Held versions are in no history: deleting the document would leave them where nothing shows them.
+    const refused =
+      'refused' in decision
+        ? decision.refused
+        : queued.held.length > 0
+          ? 'Not deleted: the versions listed below were not confirmed by the server. Copy what you need and discard them first.'
+          : undefined;
     remove.reset();
-    setDeleteRefused('refused' in decision ? decision.refused : undefined);
-    if ('refused' in decision || !window.confirm('Delete this document and its whole history?')) return;
-    save.reset();
+    setDeleteRefused(refused);
+    if (refused !== undefined || 'refused' in decision) return;
+    if (!window.confirm('Delete this document and its whole history?')) return;
+    firstVersion.reset();
     remove.mutate(decision.seen);
   };
 
@@ -402,7 +354,9 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
     changedSinceVersion &&
     // A blank page is never created: there is nothing to save as a version.
     (!isNew || content.trim() !== '') &&
-    !save.isPending &&
+    !firstVersion.isPending &&
+    // That text is already waiting to be saved as a version.
+    content !== lastQueued &&
     state.status !== 'conflict' &&
     state.status !== 'rejected';
   const saveNow = useEffectEvent(() => {
@@ -427,8 +381,9 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
 
   // Closing the page is guarded for every document at once, by `useAutosaveGuard` in the app.
 
-  // An unreachable server is reported by the notification; the text stays here, and the autosave keeps trying.
-  const actionError = save.isError ? versionError(save.error, state) : undefined;
+  // A version that cannot be created is held and listed with its reason (`HeldVersions`); only a page not created yet
+  // queues nothing.
+  const actionError = firstVersion.isError ? firstVersionNotSaved : undefined;
   /** Why the last delete deleted nothing: shown above any other notice, until the writer does something else. */
   const deleteError = deleteRefused ?? inlineFailure(remove.error);
   const { result: pendingResult, stop } = sessionState;
@@ -436,7 +391,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   const showReconciliation = reconciling && state.status === 'conflict';
   const historyLabel = showHistory ? 'Hide history' : 'History';
   /** The text's state first; then the title's, while it is not saved. */
-  const status = save.isPending
+  const status = firstVersion.isPending
     ? 'Saving version…'
     : isNew && state.status === 'saved'
       ? // The blank page: nothing typed yet, or only a title, saved with the text once there is one.
@@ -451,7 +406,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   /** `waiting` gives the status its own line on a narrow screen, where the count would be cut off. */
   const statusClass = [
     'status',
-    ...(state.status === 'saved' && !save.isPending && !titleDirty ? [] : ['dirty']),
+    ...(state.status === 'saved' && !firstVersion.isPending && !titleDirty ? [] : ['dirty']),
     ...((state.versions?.waiting ?? 0) > 0 ? ['waiting'] : []),
   ].join(' ');
   const statusTooltip =
