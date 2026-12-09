@@ -1,4 +1,4 @@
-/* eslint-disable no-null/no-null -- the API sends null for an unnamed version and an untitled document */
+/* oxlint-disable unicorn/no-null -- the API sends null for an unnamed version and an untitled document */
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';

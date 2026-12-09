@@ -38,8 +38,11 @@ If you change `packages/shared`, rebuild it with `pnpm --filter @reviewr/shared 
 ## Checks
 
 ```bash
-pnpm build && pnpm typecheck && pnpm lint && pnpm test
+pnpm build && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test
 ```
+
+Run `pnpm format` to apply the workspace's Oxfmt formatting.
+Oxlint and Oxfmt are pinned to versions that run on the development host's x86-64 CPU without AVX.
 
 API tests are end-to-end: they run the real Nest app against an in-process PostgreSQL ([PGlite](https://pglite.dev)), so Docker isn't needed. `packages/shared` tests the HTTP client's error classification, and the web app tests its components in jsdom with `fetch` stubbed.
 

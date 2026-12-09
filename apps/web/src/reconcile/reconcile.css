@@ -158,12 +158,7 @@
   border-left: 3px solid var(--accent);
   border-radius: 10px;
   background: var(--bg-soft);
-  font-family:
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    'Segoe UI',
-    sans-serif;
+  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 0.9rem;
   line-height: 1.4;
 }

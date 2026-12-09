@@ -167,7 +167,7 @@ const draftOf = (doc: TitledDocument): { content: string; version: number; baseR
   doc.draft ?? { content: doc.revisions.at(-1) ?? '', version: 1, baseRevision: doc.revisions.length };
 
 /** Title as the migration should leave it: blank titles become NULL, others are kept as they are. */
-// eslint-disable-next-line no-null/no-null -- NULL is what the migration writes for a blank title
+// oxlint-disable-next-line unicorn/no-null -- NULL is what the migration writes for a blank title
 const migratedTitle = (title: string): string | null => (title.trim().length > 0 ? title : null);
 
 describe('Migration 0002 (nullable title) on a populated database', () => {
@@ -476,7 +476,7 @@ describe('Migration 0005 (document ids never reused) on a populated database', (
          FROM document_creations c JOIN documents d ON d.id = c.document_id WHERE c.document_id = $1`,
         [legacyId],
       );
-      // eslint-disable-next-line no-null/no-null -- server-chosen IDs have no request hash
+      // oxlint-disable-next-line unicorn/no-null -- server-chosen IDs have no request hash
       expect(rows).toEqual([{ documentId: legacyId, requestHash: null, sameCreatedAt: true }]);
 
       const service = new DocumentsService(db);

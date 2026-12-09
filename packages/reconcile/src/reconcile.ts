@@ -187,7 +187,9 @@ export const resolvedText = (state: Reconciliation): string | undefined => {
 
 /** One run of a paragraph, as the view shows it. */
 export type Run =
-  { kind: 'text'; text: string } | { kind: 'change'; part: ChangePart } | { kind: 'conflict'; index: number };
+  | { kind: 'text'; text: string }
+  | { kind: 'change'; part: ChangePart }
+  | { kind: 'conflict'; index: number };
 
 /**
  * Splits the merged text into lines at the line breaks of the unchanged text, so the view can keep the prose in reading

@@ -9,7 +9,7 @@ import type {
 import type { QueryClient } from '@tanstack/react-query';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reachability } from '../api';
 import { App } from '../App';
 import { createQueryClient } from '../queryClient';
@@ -333,8 +333,9 @@ describe('The blank page', () => {
 
     const [first, second] = creates();
     expect(creates()).toHaveLength(2);
-    expect(second?.body).toEqual(first?.body);
-    expect((first?.body as CreateDraftDocumentInput).content).toBe('Le gardien');
+    assert(first);
+    expect(second?.body).toEqual(first.body);
+    expect((first.body as CreateDraftDocumentInput).content).toBe('Le gardien');
     // The later text goes as a draft, on the version the creation answered.
     expect(only(draftSaves()).body).toEqual({ content: 'Le gardien dormait.', draftVersion: 1 });
     expect(db.size).toBe(2);
@@ -462,7 +463,9 @@ describe('The blank page', () => {
     type('Une autre lettre.');
     await elapse(1000);
     expect(creates()).toHaveLength(2);
-    expect((creates()[1]?.body as CreateDraftDocumentInput).id).not.toBe(id);
+    const second = creates()[1];
+    assert(second);
+    expect((second.body as CreateDraftDocumentInput).id).not.toBe(id);
   });
 
   it('keeps the text of a page left before its creation was sent, on the blank page, until it is created', async () => {

@@ -1,4 +1,4 @@
-/* eslint-disable no-null/no-null -- an unnamed version is sent as null, as the API does */
+/* oxlint-disable unicorn/no-null -- an unnamed version is sent as null, as the API does */
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import { UnprocessableEntityException } from '@nestjs/common';

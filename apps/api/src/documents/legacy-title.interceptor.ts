@@ -52,7 +52,7 @@ const withEmptyTitle = (body: unknown): unknown => {
   if (Array.isArray(body)) {
     return body.map(withEmptyTitle);
   }
-  // eslint-disable-next-line no-null/no-null -- null is how the API sends an untitled document
+  // The API sends null for an untitled document.
   if (typeof body === 'object' && body !== null && 'title' in body && body.title === null) {
     return { ...body, title: '' };
   }
@@ -71,7 +71,7 @@ export class LegacyTitleInterceptor implements NestInterceptor {
   /**
    * Rewrite the response for clients that do not announce the feature.
    */
-  // eslint-disable-next-line class-methods-use-this -- required by the NestInterceptor interface
+  // oxlint-disable-next-line class-methods-use-this -- required by the NestInterceptor interface
   public intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const request: RequestWithHeaders = context.switchToHttp().getRequest<RequestWithHeaders>();
     varyOnFeatures(context.switchToHttp().getResponse<ReplyWithHeaders>());

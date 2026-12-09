@@ -52,7 +52,7 @@ const backtrack = (trace: readonly Int32Array[], n: number, m: number): Hunk[] =
   return hunks.reverse();
 };
 
-/* eslint-disable no-magic-numbers -- Myers' diagonals of one step are 2 apart, with a sentinel on each side. */
+/* oxlint-disable no-magic-numbers -- Myers' diagonals of one step are 2 apart, with a sentinel on each side. */
 /**
  * Myers' shortest edit script between `a[aFrom, aTo)` and `b[bFrom, bTo)`, as hunks in the coordinates of `a` and `b`.
  * Undefined past {@link maxEdits}.
@@ -100,7 +100,7 @@ const myers = (
 
   return undefined;
 };
-/* eslint-enable no-magic-numbers */
+/* oxlint-enable no-magic-numbers */
 
 /**
  * Diff of `a[aFrom, aTo)` and `b[bFrom, bTo)` that prefers the earliest matches: the common start is skipped, then

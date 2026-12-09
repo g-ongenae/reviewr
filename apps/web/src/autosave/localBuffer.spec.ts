@@ -1,5 +1,5 @@
 import { forceCloseDatabase, IDBDatabase as FakeIDBDatabase, IDBFactory, IDBObjectStore } from 'fake-indexeddb';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { localBufferSchema, openLocalBuffer, type LocalBuffer, type LocalBufferOptions } from './localBuffer';
 
 const NAME = 'reviewr-test';
@@ -417,7 +417,7 @@ describe('openLocalBuffer', () => {
     it('answers "quota" when the write fails asynchronously and aborts its transaction', async () => {
       const buffer = open();
       await buffer.put('doc', { content: 'Once', base: null });
-      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its store through `apply`
+      // oxlint-disable-next-line typescript/unbound-method -- called with its store through `apply`
       const realPut = IDBObjectStore.prototype.put;
       vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
         this: IDBObjectStore,
@@ -442,7 +442,7 @@ describe('openLocalBuffer', () => {
     it('answers "failed" when the transaction aborts after its put succeeded, and keeps the older text', async () => {
       const buffer = open();
       await buffer.put('doc', { content: 'Once', base: null });
-      // eslint-disable-next-line @typescript-eslint/unbound-method -- called with its store through `apply`
+      // oxlint-disable-next-line typescript/unbound-method -- called with its store through `apply`
       const realPut = IDBObjectStore.prototype.put;
       let succeeded = false;
       vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (
@@ -512,7 +512,9 @@ describe('openLocalBuffer', () => {
       const opened = vi.spyOn(factory, 'open');
       const buffer = open();
       await buffer.put('doc', { content: 'Once', base: null });
-      const db = (opened.mock.results[0]?.value as IDBOpenDBRequest).result;
+      const request = opened.mock.results[0];
+      assert(request);
+      const db = (request.value as IDBOpenDBRequest).result;
 
       // Its typings ask for the class, but it takes a connection.
       (forceCloseDatabase as unknown as (db: IDBDatabase) => void)(db);

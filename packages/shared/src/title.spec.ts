@@ -1,4 +1,4 @@
-/* eslint-disable no-null/no-null -- the API sends null for an untitled document */
+/* oxlint-disable unicorn/no-null -- the API sends null for an untitled document */
 import { describe, expect, it } from 'vitest';
 import { displayTitle, titleToSend } from './title.js';
 

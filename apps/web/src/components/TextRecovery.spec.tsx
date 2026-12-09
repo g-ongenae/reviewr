@@ -9,7 +9,7 @@ import type {
 import type { QueryClient } from '@tanstack/react-query';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryKeys, reachability } from '../api';
 import { entryOf, useAutosaveGuard } from '../autosave/useAutosave';
 import { createQueryClient } from '../queryClient';
@@ -624,7 +624,9 @@ describe('a document deleted elsewhere', () => {
 
         const creations = calls.filter((call) => call.method === 'POST' && call.path === '/documents');
         expect(creations).toHaveLength(1);
-        const { id, ...creation } = creations[0]?.body as CreateDraftDocumentInput;
+        const [request] = creations;
+        assert(request);
+        const { id, ...creation } = request.body as CreateDraftDocumentInput;
         expect(creation).toEqual({ title: 'Le phare', content: text, draftOnly: true });
         expect(server(id).draft?.content).toBe(text);
         // The new document is open.

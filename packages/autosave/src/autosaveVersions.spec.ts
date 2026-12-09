@@ -192,7 +192,11 @@ describe('createAutosave with a version queue', () => {
 
     await vi.advanceTimersByTimeAsync(500);
     expect(api.server.revisions.at(-1)).toEqual({ text: 'One', name: 'named' });
-    expect(autosave.getSnapshot()).toMatchObject({ status: 'saved', content: 'One', versions: { waiting: 0, head: 2 } });
+    expect(autosave.getSnapshot()).toMatchObject({
+      status: 'saved',
+      content: 'One',
+      versions: { waiting: 0, head: 2 },
+    });
   });
 
   it('settles a flush only once the versions queued during its save are created', async () => {
@@ -420,7 +424,11 @@ describe('createAutosave with a version queue', () => {
     read = undefined;
 
     await vi.advanceTimersByTimeAsync(5000);
-    expect(autosave.getSnapshot()).toMatchObject({ status: 'conflict', content: 'Once', server: { content: 'Theirs', draftVersion: 2 } });
+    expect(autosave.getSnapshot()).toMatchObject({
+      status: 'conflict',
+      content: 'Once',
+      server: { content: 'Theirs', draftVersion: 2 },
+    });
     expect(queue.getSnapshot().held).toMatchObject([{ text: 'V', reason: 'conflict' }]);
     expect(api.server.draft.content).toBe('Theirs');
   });
@@ -451,7 +459,9 @@ describe('createAutosave with a version queue', () => {
     queue.enqueue('V');
     api.elsewhere('Theirs');
     api.server.arrives = (input) => {
-      if (!isVersionRequest(input)) {autosave.refresh({ content: 'Newer', draftVersion: 3 });}
+      if (!isVersionRequest(input)) {
+        autosave.refresh({ content: 'Newer', draftVersion: 3 });
+      }
     };
     expect(await autosave.flush()).toBe('conflict');
     expect(autosave.getSnapshot()).toMatchObject({ status: 'conflict', server: { content: 'Newer', draftVersion: 3 } });

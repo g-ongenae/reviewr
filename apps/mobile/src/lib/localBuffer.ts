@@ -93,7 +93,8 @@ export interface BufferFailure {
 export type GetResult = { ok: true; entry: BufferEntry | undefined } | (BufferFailure & { entry: undefined });
 /** `unreadable` lists the rows that exist but do not decode; `entries` holds every other one. */
 export type ListResult =
-  { ok: true; entries: BufferEntry[]; unreadable: UnreadableRow[] } | (BufferFailure & { entries: []; unreadable: [] });
+  | { ok: true; entries: BufferEntry[]; unreadable: UnreadableRow[] }
+  | (BufferFailure & { entries: []; unreadable: [] });
 export type PutResult = { ok: true } | BufferFailure;
 /** `deleted` is `false` when there was nothing to delete or the stored text was not `ifContent`. */
 export type DeleteResult = { ok: true; deleted: boolean } | (BufferFailure & { deleted: false });

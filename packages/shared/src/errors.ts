@@ -83,7 +83,7 @@ const isDraft = (value: unknown): value is DocumentDraft => {
   return (
     typeof draft.content === 'string' &&
     isCounter(draft.draftVersion) &&
-    // eslint-disable-next-line no-null/no-null -- the API sends a missing base revision as JSON null
+    // The API sends a missing base revision as JSON null.
     (draft.baseRevision === null || isCounter(draft.baseRevision))
   );
 };

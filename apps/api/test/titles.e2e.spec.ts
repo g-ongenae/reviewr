@@ -1,4 +1,4 @@
-/* eslint-disable no-null/no-null -- the API sends null for an untitled document */
+/* oxlint-disable unicorn/no-null -- the API sends null for an untitled document */
 import 'reflect-metadata';
 import { PGlite } from '@electric-sql/pglite';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';

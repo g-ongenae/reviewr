@@ -507,7 +507,7 @@ describe('createVersionQueue', () => {
     expect(server.revisions.map((revision) => revision.text)).toEqual(['Once', 'One']);
   });
 
-  it('takes a replay answering the text the run started from, on a newer counter, as this device\'s draft', async () => {
+  it("takes a replay answering the text the run started from, on a newer counter, as this device's draft", async () => {
     const { server, queue, from, elsewhere } = start();
     queue.enqueue('One');
     queue.enqueue('Two');

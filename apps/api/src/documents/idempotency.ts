@@ -63,7 +63,7 @@ export const reserveCreation = async (
   }
 
   const [creation] = await tx.select().from(documentCreations).where(eq(documentCreations.documentId, id));
-  // eslint-disable-next-line no-null/no-null -- a record without hash is a creation whose id the server chose
+  // A record without a hash is a creation whose id the server chose.
   if (creation?.requestHash === null) {
     const [existing] = await tx.select({ id: documents.id }).from(documents).where(eq(documents.id, id));
     if (existing !== undefined) {

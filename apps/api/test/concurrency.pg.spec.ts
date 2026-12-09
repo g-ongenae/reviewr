@@ -1,4 +1,4 @@
-/* eslint-disable no-null/no-null -- an unnamed version is sent as null, as the API does */
+/* oxlint-disable unicorn/no-null -- an unnamed version is sent as null, as the API does */
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import { ConflictException, GoneException, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
@@ -428,7 +428,7 @@ describe.skipIf(serverUrl === undefined)('Document row lock on PostgreSQL', () =
           ],
         );
       }
-      // eslint-disable-next-line no-console -- shows in the CI log that both orders were exercised
+      // oxlint-disable-next-line no-console -- shows in the CI log that both orders were exercised
       console.info(`saveDraft vs createRevision orders seen: ${[...orders].join(', ')}`);
     });
 
@@ -463,7 +463,7 @@ describe.skipIf(serverUrl === undefined)('Document row lock on PostgreSQL', () =
           ],
         );
       }
-      // eslint-disable-next-line no-console -- shows in the CI log that both orders were exercised
+      // oxlint-disable-next-line no-console -- shows in the CI log that both orders were exercised
       console.info(`update vs saveDraft orders seen: ${[...orders].join(', ')}`);
     });
     // Claims no order: the one where the save lands first is forced by the lock-holder test above. Whatever order the

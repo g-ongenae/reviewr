@@ -1,4 +1,4 @@
-/* eslint-disable no-null/no-null -- the API sends null for the base of a draft without a revision */
+/* oxlint-disable unicorn/no-null -- the API sends null for the base of a draft without a revision */
 import 'reflect-metadata';
 import { randomUUID } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
