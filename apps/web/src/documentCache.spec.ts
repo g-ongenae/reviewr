@@ -125,13 +125,35 @@ describe('documentCache: no cache write goes back', () => {
         Promise.resolve({
           ok: false,
           status: 404,
-          json: () => Promise.resolve({ statusCode: 404, message: 'Not found' }),
+          json: () =>
+            Promise.resolve({
+              statusCode: 404,
+              error: 'Not Found',
+              code: 'document_not_found',
+              message: 'Document not found',
+            }),
         } as unknown as Response),
       );
       await expect(readDocument(queryClient, 'doc')).rejects.toThrow();
       // Even with its `createdAt` (a clock gone back), the document read next is taken as it is.
       server = { ...opened, content: 'B', draft: { content: 'B', draftVersion: 1, baseRevision: 1 } };
       expect(await readDocument(queryClient, 'doc')).toMatchObject({ revision: 1, draft: { content: 'B' } });
+    });
+
+    it('keeps the record after a 404 without the API’s code: a proxy says nothing of the document', async () => {
+      server = { ...opened, revision: 3, content: 'A3', draft: { content: 'A3', draftVersion: 5, baseRevision: 3 } };
+      await readDocument(queryClient, 'doc');
+      fetchMock.mockImplementationOnce(() =>
+        Promise.resolve({
+          ok: false,
+          status: 404,
+          json: () => Promise.reject(new Error('Not JSON')),
+        } as unknown as Response),
+      );
+      await expect(readDocument(queryClient, 'doc')).rejects.toThrow();
+      // A late read of an older draft still cannot go back under the newest one seen.
+      server = { ...opened, draft: { content: 'A2', draftVersion: 2, baseRevision: 1 } };
+      expect(await readDocument(queryClient, 'doc')).toMatchObject({ revision: 3, draft: { content: 'A3' } });
     });
   });
 

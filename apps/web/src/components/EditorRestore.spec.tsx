@@ -46,7 +46,13 @@ const server = (): Document => {
 /** The API's rules for the requests the editor and its history send. */
 const fakeApi = ({ method, path, body }: Call): Response => {
   const [, , , sub, number] = path.split('/');
-  if (document?.draft === undefined) return reply(404, { statusCode: 404, message: 'Not found' });
+  if (document?.draft === undefined)
+    return reply(404, {
+      statusCode: 404,
+      error: 'Not Found',
+      code: 'document_not_found',
+      message: 'Document not found',
+    });
   const { draft } = document;
   if (method === 'GET' && sub === undefined) return reply(200, document);
   if (method === 'GET' && sub === 'revisions') {

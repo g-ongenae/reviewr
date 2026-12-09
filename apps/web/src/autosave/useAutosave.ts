@@ -1,9 +1,9 @@
 import type { CreateDraftDocumentInput, Document, DocumentDraft, DocumentSummary } from '@reviewr/shared';
-import { ApiError, conflictOf } from '@reviewr/shared';
+import { ApiError, conflictOf, isDocumentNotFound } from '@reviewr/shared';
 import type { QueryClient, QueryState } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { api, isNotFound, queryKeys, reachability } from '../api';
+import { api, isUncodedNotFound, queryKeys, reachability } from '../api';
 import { readDocument, seeDraft, writeDocument } from '../documentCache';
 import { hasUnsavedChanges } from '../unsavedChanges';
 import {
@@ -45,13 +45,11 @@ export const draftOf = (document: Document): Draft => {
 /** 4xx statuses a later attempt can still get through: everything else in 4xx refuses the text sent. */
 const retryableClientErrors = new Set([408, 425, 429]);
 
-/** Statuses that say the document itself is gone: no text will ever be accepted. */
-const goneStatuses = new Set([404, 410]);
-
 /**
  * What a failed `saveDraft` means for the autosave: the other device's draft on a draft conflict, `rejected` when
- * sending the same text again cannot help (for good if the document was deleted; a changed text may pass a size or
- * validation error), `failed` otherwise (network, 5xx).
+ * sending the same text again cannot help (for good if the API says the document does not exist; a changed text may
+ * pass a size or validation error), `failed` otherwise (network, 5xx, a 404 or 410 the API did not answer as itself:
+ * see `isUncodedNotFound`).
  */
 export const toSaveResult = (error: unknown): SaveResult => {
   const conflict = conflictOf(error);
@@ -59,13 +57,15 @@ export const toSaveResult = (error: unknown): SaveResult => {
     const { content, draftVersion } = conflict.draft;
     return { kind: 'conflict', server: { content, draftVersion } };
   }
+  if (isDocumentNotFound(error)) return { kind: 'rejected', error, permanent: true };
   if (
     error instanceof ApiError &&
     error.status >= 400 &&
     error.status < 500 &&
-    !retryableClientErrors.has(error.status)
+    !retryableClientErrors.has(error.status) &&
+    !isUncodedNotFound(error)
   ) {
-    return { kind: 'rejected', error, permanent: goneStatuses.has(error.status) };
+    return { kind: 'rejected', error, permanent: false };
   }
   return { kind: 'failed', error };
 };
@@ -113,11 +113,15 @@ const createdIn = (queryClient: QueryClient): Set<string> => {
 /** Whether this tab created the document `id` (its creation was answered). */
 export const isCreated = (queryClient: QueryClient, id: string): boolean => createdIn(queryClient).has(id);
 
-/** Whether the document query holds a 404: the document no longer exists. */
-const goneState = (state: QueryState | undefined): boolean => state?.status === 'error' && isNotFound(state.error);
+/**
+ * Whether the document query holds the API's 404 `document_not_found`: the document no longer exists. Any other
+ * failure, an uncoded 404 included, says nothing of it.
+ */
+const goneState = (state: QueryState | undefined): boolean =>
+  state?.status === 'error' && isDocumentNotFound(state.error);
 
 /**
- * Whether the document is known to be gone: its query holds a 404 (mirrored in its machine's entry, which keeps it
+ * Whether the document is known to be gone: its query holds the API's 404 (mirrored in its machine's entry, which keeps it
  * through a failed refetch and once the query is dropped from the cache). Only a read of the document can say that it
  * exists again: the answer of a write cannot tell whether the server took the write before the deletion.
  */
@@ -162,7 +166,7 @@ interface Entry {
   /** Whether the writer edited the text in this tab. */
   edited: boolean;
   /**
-   * Whether the document query's last accepted answer, success or 404, was a 404. Written by the registry's
+   * Whether the document query's last accepted answer, success or the API's 404, was that 404. Written by the registry's
    * subscription to the query cache, and kept when the query is dropped from the cache; for a page not created yet,
    * whose document is never read, by the refusal that says it was deleted (rule 2 of the identity of a page).
    */
@@ -265,9 +269,10 @@ const registryOf = (queryClient: QueryClient): Map<string, Entry> => {
  *    this page got there first (a write of the buffer failed after the creation's text was decided, or two tabs
  *    adopted the page without Web Locks), so the document is read and, if it exists, the page is that document: its
  *    text goes to it through the machine, as the local text on the server's draft (a conflict if the server holds
- *    another text). Or the page's document was deleted elsewhere (410, or a 422 whose read finds nothing): the page is
- *    then a document deleted elsewhere (`deleted`), shown through the same recovery as any other, its texts kept in the
- *    buffer until the writer saves them as a new document or discards them.
+ *    another text). Or the page's document was deleted elsewhere (the API's 410 `document_not_found`, or a 422 whose
+ *    read gets the API's 404): the page is then a document deleted elsewhere (`deleted`), shown through the same
+ *    recovery as any other, its texts kept in the buffer until the writer saves them as a new document or discards
+ *    them. A 404 or 410 without the code (a proxy, an unknown route) refuses nothing: the same creation is sent again.
  * 3. **A refusal of the text, not of the id, keeps the id** (400, 413…: the server stored nothing under it). As for a
  *    draft, the text stays and a changed text is sent, as a new creation under the same id: its body is decided again
  *    from that text and written ahead like the first. Should the server hold something under the id after all, the
@@ -327,8 +332,9 @@ const entryFor = (
     } catch (error) {
       reachability.reportError(error);
       const status = error instanceof ApiError ? error.status : undefined;
-      // Rule 2 of the identity of a page: the document was deleted elsewhere.
-      if (status !== undefined && goneStatuses.has(status)) return deletedElsewhere(error);
+      // Rule 2 of the identity of a page: the API says the document was deleted elsewhere (its coded 410). A 404 or
+      // 410 without the code says nothing of what the server stored: a failure, the same creation is sent again.
+      if (isDocumentNotFound(error)) return deletedElsewhere(error);
       const refusal = toSaveResult(error);
       if (refusal.kind === 'rejected' && status !== 422) {
         // Rule 3: the server stored nothing under the id; a changed text is a new creation under it.
@@ -343,7 +349,7 @@ const entryFor = (
         read = true;
         reachability.reportSuccess();
       } catch (readError) {
-        if (isNotFound(readError)) return deletedElsewhere(error);
+        if (isDocumentNotFound(readError)) return deletedElsewhere(error);
         reachability.reportError(readError);
         return { kind: 'failed', error: readError };
       }
@@ -535,7 +541,9 @@ const restore = async (queryClient: QueryClient, id: string, left: readonly Left
     } catch (error) {
       // Not reported to `reachability`: its return triggers this restore again, which would loop while only this
       // read fails. The server's return, seen by other requests, or the open document's timer brings it back.
-      if (!isNotFound(error)) return false;
+      // Only the API's 404 says the document was deleted meanwhile; anything else, an uncoded 404 included, is tried
+      // again later.
+      if (!isDocumentNotFound(error)) return false;
     }
   }
   if (abandoned.has(queryClient)) return false;

@@ -39,7 +39,11 @@ const reply = (status: number, body?: unknown) =>
     json: () => (body === undefined ? Promise.reject(new Error('No body')) : Promise.resolve(structuredClone(body))),
   }) as unknown as Response;
 
-const notFound = () => reply(404, { statusCode: 404, message: 'Not found' });
+/** The API's answer for a document that does not exist (`documentNotFound` in the API). */
+const notFound = () =>
+  reply(404, { statusCode: 404, error: 'Not Found', code: 'document_not_found', message: 'Document not found' });
+/** A 404 the API did not answer about a document: an unknown route, a proxy. */
+const uncodedNotFound = () => reply(404, { statusCode: 404, message: 'Not found' });
 
 const original = 'Il veillait.';
 
@@ -52,6 +56,9 @@ let accepted: CreateDraftDocumentInput[];
 let creations: Map<string, string>;
 
 const error = (statusCode: number, message: string) => reply(statusCode, { statusCode, message });
+/** The API's answer to a creation sent again on the id of a deleted document (`documentDeleted` in the API). */
+const deleted = (id: string) =>
+  reply(410, { statusCode: 410, error: 'Gone', code: 'document_not_found', message: `Document ${id} was deleted` });
 
 /**
  * The API's rules for listing and reading documents, saving a draft and renaming; and for a creation: the same id and
@@ -78,7 +85,7 @@ const fakeApi = ({ method, path, body }: Call): Response => {
     if (recorded !== undefined) {
       if (recorded !== key) return error(422, `Document ${id} was already created with another body`);
       const existing = db.get(id);
-      return existing === undefined ? error(410, `Document ${id} was deleted`) : reply(201, existing);
+      return existing === undefined ? deleted(id) : reply(201, existing);
     }
     creations.set(id, key);
     everSaved.add(input.content);
@@ -118,7 +125,7 @@ const fakeApi = ({ method, path, body }: Call): Response => {
     db.set(document.id, renamed);
     return reply(200, renamed);
   }
-  return notFound();
+  return uncodedNotFound();
 };
 
 /** Another device saves a draft. */
@@ -507,6 +514,36 @@ describe('the local buffer, in one tab', () => {
     await elapse(1000);
     expect(serverDraft()).toBe('Hors ligne.');
     expect(textarea(second).value).toBe('Hors ligne.');
+    expect(await stored()).toEqual([]);
+  });
+
+  it('keeps the text through a reload while reads answer a 404 without the API’s code, and saves it after', async () => {
+    lose = isDraftSave;
+    const first = await load();
+    type(first, 'Il veillait, seul.');
+    await elapse(1000);
+    await first.crash();
+
+    lose = () => false;
+    // A proxy or an unknown route answers the reads: it says nothing of the document.
+    intercept = (call) =>
+      call.method === 'GET' && call.path === '/documents/doc-1'
+        ? reply(404, { statusCode: 404, message: 'x' })
+        : undefined;
+    const second = await load();
+    await elapse(1000);
+    expect(
+      within(second.view.container).queryByRole('heading', { name: 'This document was deleted elsewhere' }),
+    ).toBeNull();
+    expect(second.view.container.textContent).not.toMatch(/deleted|not found|refused/i);
+    expect(listed(second)).toEqual([['Another copy kept on this device', 'Il veillait, seul.']]);
+    expect(await stored()).toEqual([['tab-1 doc-1', 'Il veillait, seul.']]);
+
+    intercept = () => undefined;
+    await elapse(5000);
+    await elapse(1000);
+    expect(serverDraft()).toBe('Il veillait, seul.');
+    expect(textarea(second).value).toBe('Il veillait, seul.');
     expect(await stored()).toEqual([]);
   });
 

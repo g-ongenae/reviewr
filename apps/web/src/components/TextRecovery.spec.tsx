@@ -30,7 +30,11 @@ const reply = (status: number, body?: unknown) =>
     json: () => (body === undefined ? Promise.reject(new Error('No body')) : Promise.resolve(structuredClone(body))),
   }) as unknown as Response;
 
-const notFound = () => reply(404, { statusCode: 404, message: 'Not found' });
+/** The API's answer for a document that does not exist (`documentNotFound` in the API). */
+const notFound = () =>
+  reply(404, { statusCode: 404, error: 'Not Found', code: 'document_not_found', message: 'Document not found' });
+/** A 404 the API did not answer about a document: an unknown route, a proxy. */
+const uncodedNotFound = () => reply(404, { statusCode: 404, message: 'Not found' });
 
 const base = 'Le gardien dort. La mer monte.';
 /** The other device's text, and this device's: they merge without a conflict into `merged`. */
@@ -121,7 +125,7 @@ const fakeApi = ({ method, path, body }: Call): Response => {
     revisions.push({ documentId: document.id, name: input.name ?? null, content: draft.content });
     return reply(200, next);
   }
-  return notFound();
+  return uncodedNotFound();
 };
 
 const server = (id = 'doc-1') => {
@@ -534,6 +538,45 @@ describe('a document deleted elsewhere', () => {
     expect(entryOf(queryClient, 'doc-1')).toBeUndefined();
     expect(unload().defaultPrevented).toBe(false);
   });
+
+  it.each([404, 410])(
+    'never takes a read answered %i without the API’s code for a deletion: it is retried, the text kept',
+    async (code) => {
+      const later = `${typed} Il dormait enfin.`;
+      await open();
+      type(typed);
+      await elapse(1000);
+      // A proxy or an unknown route answers the reads and the draft saves.
+      intercept = (call) =>
+        call.path === '/documents/doc-1' || call.path === '/documents/doc-1/draft'
+          ? reply(code, { statusCode: code, message: 'x' })
+          : undefined;
+      type(later);
+      const reads = () => calls.filter((call) => call.method === 'GET' && call.path === '/documents/doc-1').length;
+      const before = reads();
+      act(() => void queryClient.refetchQueries({ queryKey: queryKeys.document('doc-1') }));
+      await elapse(10_000);
+      // Retried like any other failure: three times more.
+      expect(reads() - before).toBe(4);
+      expect(recovery()).toBeNull();
+      expect(isNotFoundPage()).toBe(false);
+      expect(entryOf(queryClient, 'doc-1')?.deleted).toBe(false);
+      expect(screen.getByText(/^Could not load this document/).textContent).toBe(
+        'Could not load this document: The server did not answer for this document',
+      );
+      expect(document.body.textContent).not.toMatch(/deleted|not found|refused|404/i);
+      // The text is kept, and still sent.
+      expect(entryOf(queryClient, 'doc-1')?.autosave.getSnapshot().content).toBe(later);
+      expect(unload().defaultPrevented).toBe(true);
+
+      intercept = () => undefined;
+      await elapse(30_000);
+      expect(server().draft?.content).toBe(later);
+      await refetch();
+      expect(textarea().value).toBe(later);
+      expect(unload().defaultPrevented).toBe(false);
+    },
+  );
 
   it('shows "not found" for a text saved and left before the document was deleted elsewhere', async () => {
     // Once its text was saved and its editor left, the tab released the document: it no longer holds that text, so

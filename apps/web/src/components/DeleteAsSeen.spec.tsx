@@ -34,7 +34,13 @@ const release = async () => {
 
 /** The API's rules for the draft, the versions and the delete of one document. */
 const fakeApi = (method: string, url: URL, body: unknown): Response => {
-  if (server === undefined) return reply(404, { statusCode: 404, message: 'Document doc-1 not found' });
+  if (server === undefined)
+    return reply(404, {
+      statusCode: 404,
+      error: 'Not Found',
+      code: 'document_not_found',
+      message: 'Document doc-1 not found',
+    });
   const draft = server.draft!;
   if (method === 'GET' && url.pathname.endsWith('/revisions')) return reply(200, []);
   if (method === 'GET' && url.pathname.includes('/revisions/')) return reply(404, { statusCode: 404, message: 'x' });

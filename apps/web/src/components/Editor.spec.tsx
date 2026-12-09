@@ -25,7 +25,11 @@ const reply = (status: number, body?: unknown) =>
     json: () => (body === undefined ? Promise.reject(new Error('No body')) : Promise.resolve(structuredClone(body))),
   }) as unknown as Response;
 
-const notFound = () => reply(404, { statusCode: 404, message: 'Not found' });
+/** The API's answer for a document that does not exist (`documentNotFound` in the API). */
+const notFound = () =>
+  reply(404, { statusCode: 404, error: 'Not Found', code: 'document_not_found', message: 'Document not found' });
+/** A 404 the API did not answer about a document: an unknown route, a proxy. */
+const uncodedNotFound = () => reply(404, { statusCode: 404, message: 'Not found' });
 
 const fresh = (id: string, title: string, content: string): Document => ({
   id,
@@ -103,7 +107,7 @@ const fakeApi = ({ method, path, body }: Call): Response => {
     db.set(document.id, renamed);
     return reply(200, renamed);
   }
-  return notFound();
+  return uncodedNotFound();
 };
 
 const server = (id = 'doc-1') => {
@@ -313,6 +317,46 @@ describe('Editor autosave', () => {
     await elapse(60_000);
     expect(draftSaves()).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Save version' })).toHaveProperty('disabled', true);
+  });
+
+  it.each([404, 410])(
+    'retries a draft refused with a %i without the API’s code, and never says the document is gone',
+    async (code) => {
+      open();
+      // A proxy or an unknown route: no `document_not_found` in the body.
+      intercept = (call) =>
+        call.path.endsWith('/draft') ? reply(code, { statusCode: code, message: 'x' }) : undefined;
+      type('Once upon a tide, the keeper slept.');
+      await elapse(1000);
+      expect(status()).toBe('Not saved · retrying');
+      expect(screen.getAllByRole('status')[0]?.getAttribute('title')).toBe(
+        'The server did not answer for this document',
+      );
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(document.body.textContent).not.toMatch(/deleted|not found|refused/i);
+      expect(textarea().value).toBe('Once upon a tide, the keeper slept.');
+      expect(unload().defaultPrevented).toBe(true);
+
+      intercept = () => undefined;
+      await elapse(5000);
+      expect(draftSaves().length).toBeGreaterThan(1);
+      expect(status()).toBe('Draft saved · changed since revision 2');
+      expect(server().draft?.content).toBe('Once upon a tide, the keeper slept.');
+    },
+  );
+
+  it('retries a title refused with a 404 without the API’s code', async () => {
+    open();
+    intercept = (call) => (call.method === 'PATCH' ? reply(404, { statusCode: 404, message: 'x' }) : undefined);
+    fireEvent.change(screen.getByPlaceholderText<HTMLInputElement>(/^Untitled/), { target: { value: 'The keeper' } });
+    await elapse(1000);
+    expect(status()).toBe('Title not saved · retrying');
+    expect(screen.getAllByRole('status')[0]?.getAttribute('title')).toBe('The server did not answer for this document');
+
+    intercept = () => undefined;
+    await elapse(5000);
+    expect(server().title).toBe('The keeper');
+    expect(status()).toBe('Saved · revision 2');
   });
 
   it('does not resend a refused text, and saves it again once the writer changed it', async () => {

@@ -5,6 +5,7 @@ import {
   contentMaxLength,
   describeError,
   displayTitle,
+  isDocumentNotFound,
   isServerUnreachable,
   revisionNameMaxLength,
   titleMaxLength,
@@ -13,7 +14,7 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
-import { api, inlineError, isConflict, isNotFound, queryKeys } from '../api';
+import { api, describeFailure, inlineError, isConflict, isUncodedNotFound, queryKeys } from '../api';
 import type { AutosaveState } from '../autosave/autosave';
 import { deleteAsSeen } from '../autosave/autosave';
 import {
@@ -95,8 +96,12 @@ const titleValue = (typed: string | null): string | null => titleToSend(typed ??
 const titleDebounceMs = 800;
 const titleRetryMs = 5000;
 
-/** Whether the server refused a rename (a 4xx): sending the same title again cannot help, a changed one may. */
-const refused = (error: unknown): boolean => error instanceof ApiError && error.status < 500;
+/**
+ * Whether the server refused a rename (a 4xx): sending the same title again cannot help, a changed one may. Not a 404
+ * or 410 the API did not answer as itself (see `isUncodedNotFound`): that one is sent again later.
+ */
+const refused = (error: unknown): boolean =>
+  error instanceof ApiError && error.status < 500 && !isUncodedNotFound(error);
 
 /** How many times "Save version" sends its request for one reason (the head moved, or only the draft's counter). */
 const versionAttempts = 3;
@@ -448,7 +453,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
     ...((state.versions?.waiting ?? 0) > 0 ? ['waiting'] : []),
   ].join(' ');
   const statusTooltip =
-    state.status === 'retrying' ? describeError(state.error) : titleRetry ? describeError(rename.error) : status;
+    state.status === 'retrying' ? describeFailure(state.error) : titleRetry ? describeFailure(rename.error) : status;
 
   return (
     <div className="editor-layout">
@@ -560,7 +565,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
           <div className="banner error" role="alert">
             <span>
               {state.permanent
-                ? isNotFound(state.error)
+                ? isDocumentNotFound(state.error)
                   ? 'This document was deleted elsewhere: your text is no longer saved. Copy it before leaving.'
                   : `Your text can no longer be saved (${describeError(state.error)}). Copy it before leaving.`
                 : `The server refused this text (${describeError(state.error)}). Change it to save again.`}
