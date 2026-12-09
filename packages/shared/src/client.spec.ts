@@ -125,7 +125,7 @@ describe('ReviewrClient.renameDocument', () => {
 
   it('sends null to remove the title', async () => {
     const fetchFn = vi.fn(async () => jsonResponse(200, {}));
-    // eslint-disable-next-line no-null/no-null -- null makes the document untitled
+    // oxlint-disable-next-line unicorn/no-null -- null makes the document untitled
     await new ReviewrClient('http://api.test', fetchFn).renameDocument('id', null);
 
     expect(fetchFn).toHaveBeenCalledWith(
@@ -160,7 +160,7 @@ describe('ReviewrClient.nameRevision', () => {
       vi.fn(async () => jsonResponse(404, { statusCode: 404, message: 'Revision 9 of document id not found' })),
     );
 
-    // eslint-disable-next-line no-null/no-null -- null clears the label
+    // oxlint-disable-next-line unicorn/no-null -- null clears the label
     await expect(client.nameRevision('id', 9, null)).rejects.toMatchObject({ status: 404 });
   });
 });
@@ -218,7 +218,7 @@ describe('conflictOf', () => {
   });
 
   it('accepts a draft without a base revision', () => {
-    // eslint-disable-next-line no-null/no-null -- the API sends JSON null
+    // oxlint-disable-next-line unicorn/no-null -- the API sends JSON null
     const draft: DocumentDraft = { ...serverDraft, baseRevision: null };
     expect(conflictOf(conflict409({ code: 'draft_conflict', draft }))).toMatchObject({ draft });
   });
@@ -242,7 +242,7 @@ describe('conflictOf', () => {
 
   it.each([
     ['no draft', { code: 'draft_conflict' }],
-    // eslint-disable-next-line no-null/no-null -- a JSON null
+    // oxlint-disable-next-line unicorn/no-null -- a JSON null
     ['a null draft', { code: 'draft_conflict', draft: null }],
     ['a draft without content', { code: 'draft_conflict', draft: { draftVersion: 2, baseRevision: 1 } }],
     ['a non-integer draftVersion', { code: 'draft_conflict', draft: { ...serverDraft, draftVersion: '2' } }],
@@ -262,13 +262,13 @@ describe('conflictOf', () => {
 describe('ReviewrClient.createDocument', () => {
   const document: Document = {
     id: '6f1c2b8e-3d4a-4f5b-9c6d-7e8f9a0b1c2d',
-    // eslint-disable-next-line no-null/no-null -- the API sends JSON null for an untitled document
+    // oxlint-disable-next-line unicorn/no-null -- the API sends JSON null for an untitled document
     title: null,
     revision: 0,
     content: '',
     createdAt: '2026-11-01T00:00:00.000Z',
     updatedAt: '2026-11-01T00:00:00.000Z',
-    // eslint-disable-next-line no-null/no-null -- a draft without a revision has no base
+    // oxlint-disable-next-line unicorn/no-null -- a draft without a revision has no base
     draft: { content: 'premier jet', draftVersion: 1, baseRevision: null },
   };
 
@@ -477,7 +477,7 @@ describe('isDocumentNotFound', () => {
     ['a proxy with an HTML page', new Response('<html><body>404 Not Found</body></html>', html)],
     ['an unknown route', jsonResponse(404, { statusCode: 404, message: 'Cannot GET /documents/id/x' })],
     ['a missing revision', jsonResponse(404, { statusCode: 404, message: 'Revision 3 of document id not found' })],
-    // eslint-disable-next-line no-null/no-null -- a JSON null body
+    // oxlint-disable-next-line unicorn/no-null -- a JSON null body
     ['a JSON null', jsonResponse(404, null)],
     ...[400, 409, 422, 500, 502].map((status: number) => [
       `the code on a ${status}`,

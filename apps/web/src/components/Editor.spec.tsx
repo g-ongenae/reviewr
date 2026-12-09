@@ -2,7 +2,7 @@ import type { CreateRevisionInput, Document, RenameDocumentInput, Revision, Save
 import type { QueryClient } from '@tanstack/react-query';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { queryKeys, reachability } from '../api';
 import { useAutosaveGuard } from '../autosave/useAutosave';
 import { createQueryClient } from '../queryClient';
@@ -123,7 +123,8 @@ let calls: Call[];
 
 /** The body of a "Save version" request without its idempotency key, which every one carries. */
 const versionBody = (call: Call | undefined) => {
-  const { idempotencyKey, ...request } = call?.body as CreateRevisionInput;
+  assert(call);
+  const { idempotencyKey, ...request } = call.body as CreateRevisionInput;
   expect(idempotencyKey).toBeTypeOf('string');
   return request;
 };

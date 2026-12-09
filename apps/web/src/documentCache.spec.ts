@@ -67,7 +67,11 @@ describe('documentCache: no cache write goes back', () => {
     const version = { ...opened, revision: 2, content: 'B', draft: { content: 'B', draftVersion: 2, baseRevision: 2 } };
     writeDocument(queryClient, 'doc', () => version);
     writeDocument(queryClient, 'doc', () => opened);
-    expect(queryClient.getQueryData<Document>(key)).toMatchObject({ revision: 2, content: 'B', draft: { content: 'B' } });
+    expect(queryClient.getQueryData<Document>(key)).toMatchObject({
+      revision: 2,
+      content: 'B',
+      draft: { content: 'B' },
+    });
   });
 
   it('a read that started before a rename was confirmed takes the renamed title; one started after, the server’s', async () => {

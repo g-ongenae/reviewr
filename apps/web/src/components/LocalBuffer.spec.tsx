@@ -10,7 +10,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, within, type RenderResult } from '@testing-library/react';
 import { IDBFactory } from 'fake-indexeddb';
 import { StrictMode } from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reachability } from '../api';
 import { App } from '../App';
 import { configureDeviceBuffer, type Locks } from '../autosave/deviceBuffer';
@@ -1022,7 +1022,9 @@ describe('adoption, through crashes and races', () => {
     expect(held).toHaveLength(1);
     type(first, 'Une page neuve.');
     await settle();
-    const { id: created } = calls.find(isCreation)?.body as CreateDraftDocumentInput;
+    const creation = calls.find(isCreation);
+    assert(creation);
+    const { id: created } = creation.body as CreateDraftDocumentInput;
     expect(await stored()).toEqual([[`tab-1 ${created}`, 'Une page neuve.']]);
 
     lose = isDraftSave;

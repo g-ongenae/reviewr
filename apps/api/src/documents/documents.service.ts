@@ -190,7 +190,7 @@ export class DocumentsService {
           content: draftOnly ? '' : input.content,
           revision: draftOnly ? noRevision : firstRevision,
           draftContent: input.content,
-          // eslint-disable-next-line no-null/no-null -- the draft of a document without a revision has no base
+          // oxlint-disable-next-line unicorn/no-null -- the draft of a document without a revision has no base
           draftBaseRevision: draftOnly ? null : firstRevision,
         })
         .onConflictDoNothing()
@@ -351,7 +351,7 @@ export class DocumentsService {
       }
       const saved: DocumentRow = await saveDraftAsRevision(tx, current, input);
       if (saved.revision === noRevision) {
-        // eslint-disable-next-line no-null/no-null -- nothing was saved: an empty draft on a document without revision
+        // oxlint-disable-next-line unicorn/no-null -- nothing was saved: an empty draft on a document without revision
         return { ...toDocument(saved), savedRevision: null };
       }
       await recordRevision(tx, key, requestHash, id, saved.revision);

@@ -7,7 +7,7 @@ import { IsDefined, IsString, MaxLength, ValidateIf } from 'class-validator';
  */
 export class NameRevisionDto implements NameRevisionInput {
   /** Version label, trimmed. Null, empty or blank removes it. The key is required. */
-  /* eslint-disable no-null/no-null -- the name column is nullable: NULL means unnamed */
+  /* oxlint-disable unicorn/no-null -- the name column is nullable: NULL means unnamed */
   @Transform(({ value }: { value: unknown }) => {
     if (typeof value !== 'string') {
       return value;
@@ -21,5 +21,5 @@ export class NameRevisionDto implements NameRevisionInput {
   @IsString()
   @MaxLength(revisionNameMaxLength)
   public name: string | null;
-  /* eslint-enable no-null/no-null */
+  /* oxlint-enable unicorn/no-null */
 }

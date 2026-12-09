@@ -10,13 +10,13 @@ export class CreateDocumentDto implements CreateDocumentInput {
    * Null when the document is untitled: the title is absent, null, empty or blank. Older apps send
    * `''` for an untitled document, so a blank title is stored as NULL rather than rejected.
    */
-  /* eslint-disable no-null/no-null -- the title column is nullable: NULL means untitled */
+  /* oxlint-disable unicorn/no-null -- the title column is nullable: NULL means untitled */
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' && value.trim().length === 0 ? null : value))
   @IsOptional()
   @IsString()
   @MaxLength(titleMaxLength)
   public title: string | null = null;
-  /* eslint-enable no-null/no-null */
+  /* oxlint-enable unicorn/no-null */
 
   @IsString()
   @MaxLength(contentMaxLength)

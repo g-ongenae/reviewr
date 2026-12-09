@@ -10,12 +10,12 @@ export class RenameDocumentDto implements RenameDocumentInput {
    * New title, kept as typed like on `POST /documents`. Null, empty or blank removes the title. The key is
    * required: a body without it is a 400, never a silent "untitled".
    */
-  /* eslint-disable no-null/no-null -- the title column is nullable: NULL means untitled */
+  /* oxlint-disable unicorn/no-null -- the title column is nullable: NULL means untitled */
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' && value.trim().length === 0 ? null : value))
   @ValidateIf((dto: RenameDocumentDto) => dto.title !== null)
   @IsDefined()
   @IsString()
   @MaxLength(titleMaxLength)
   public title: string | null;
-  /* eslint-enable no-null/no-null */
+  /* oxlint-enable unicorn/no-null */
 }

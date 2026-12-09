@@ -7,7 +7,7 @@ import { IsInt, IsOptional, IsString, IsUUID, MaxLength, Min, ValidateIf } from 
  */
 export class CreateRevisionDto implements CreateRevisionInput {
   /** Version label, trimmed. Null when the version is unnamed: the name is absent, null, empty or blank. */
-  /* eslint-disable no-null/no-null -- the name column is nullable: NULL means unnamed */
+  /* oxlint-disable unicorn/no-null -- the name column is nullable: NULL means unnamed */
   @Transform(({ value }: { value: unknown }) => {
     if (typeof value !== 'string') {
       return value;
@@ -20,14 +20,13 @@ export class CreateRevisionDto implements CreateRevisionInput {
   @IsString()
   @MaxLength(revisionNameMaxLength)
   public name: string | null = null;
-  /* eslint-enable no-null/no-null */
+  /* oxlint-enable unicorn/no-null */
 
   @IsInt()
   @Min(1)
   public draftVersion: number;
 
   /** Null or 0 for a document without a revision yet. Required: a body without it is a 400. */
-  // eslint-disable-next-line no-null/no-null -- null is the draft's base when there is no revision yet
   @ValidateIf((dto: CreateRevisionDto) => dto.baseRevision !== null)
   @IsInt()
   @Min(0)

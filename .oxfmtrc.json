@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "singleQuote": true,
+  "trailingComma": "all",
+  "printWidth": 120,
+  "sortPackageJson": false,
+  "ignorePatterns": [
+    "pnpm-lock.yaml",
+    "**/dist/",
+    "**/.expo/",
+    "**/android/",
+    "**/ios/",
+    "**/drizzle/meta/",
+    "LICENSE.md"
+  ]
+}

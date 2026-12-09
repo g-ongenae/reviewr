@@ -231,7 +231,7 @@ const transact = <T>(
         // Already finished or aborted.
       }
       // Kept as is: a DOMException carries the name (QuotaExceededError) the result is classified by.
-      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- whatever IndexedDB threw
+      // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- whatever IndexedDB threw
       reject(error);
     }
   });
