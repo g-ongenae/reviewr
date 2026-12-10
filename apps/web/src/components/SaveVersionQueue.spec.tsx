@@ -66,17 +66,33 @@ const open = () =>
   );
 
 const elapse = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
-const type = (value: string) => fireEvent.change(screen.getByPlaceholderText('Start writing…'), { target: { value } });
+const textarea = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Start writing…');
+const type = (value: string) => fireEvent.change(textarea(), { target: { value } });
 const saveButton = () => screen.getByRole('button', { name: 'Save version' });
-const unreachableNotice =
-  'Version not saved: the server is unreachable. Your text is kept; save the version again once it is back.';
-const notice = () => screen.queryByText(/^Version not saved/)?.textContent;
+/** Saves a version named `name` through the name field. */
+const saveNamed = (name: string) => {
+  fireEvent.click(screen.getByRole('button', { name: 'Name this version' }));
+  fireEvent.change(screen.getByRole('textbox', { name: 'Version name' }), { target: { value: name } });
+  fireEvent.submit(screen.getByRole('textbox', { name: 'Version name' }));
+};
+/** The toolbar's status. */
+const status = () => screen.getAllByRole('status')[0]?.textContent;
+/** Lets the autosave's backoff send the waiting versions again. */
+const retry = () => elapse(60_000);
+const unload = () => {
+  const event = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(event);
+  return event;
+};
 const down = () => {
   fail = () => reply(503);
 };
 const back = () => {
   fail = () => undefined;
 };
+/** The answer of the API for a document that does not exist (see `@reviewr/shared`'s errors). */
+const documentNotFound = () =>
+  reply(404, { statusCode: 404, message: 'Document doc-1 not found', code: 'document_not_found' });
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -116,117 +132,169 @@ afterEach(async () => {
   fetchMock.mockReset();
 });
 
-describe('"Save version" when the draft cannot be saved first', () => {
-  it('says the version was not saved while the server is unreachable, and saves it on the next try once it is back', async () => {
+describe('"Save version" through the queue of versions', () => {
+  it('waits while the server is unreachable, and is created once it is back, with its name, without another click', async () => {
     open();
     down();
     type('Once upon a tide. The keeper woke.');
-    fireEvent.click(saveButton());
+    saveNamed('Dawn');
     await elapse();
-    expect(notice()).toBe(unreachableNotice);
-    expect(screen.getAllByRole('status')[0]?.textContent).toBe('Not saved · retrying');
     expect(versions).toEqual([]);
-
-    // Saving again while it is still unreachable says so again.
-    fireEvent.click(saveButton());
-    await elapse();
-    expect(notice()).toBe(unreachableNotice);
+    expect(status()).toBe('Not saved · retrying · 1 version waiting for the server');
+    // The name field closes and the writer goes back to the text, as when the server answers.
+    expect(screen.queryByRole('textbox', { name: 'Version name' })).toBeNull();
+    expect(window.document.activeElement).toBe(textarea());
+    // No notice: the status and the list say what waits.
+    expect(screen.queryByText(/Version not saved|version (could not be|was not) saved/i)).toBeNull();
+    expect(screen.getByText('Show the version waiting for the server')).toBeTruthy();
+    expect(unload().defaultPrevented).toBe(true);
 
     back();
+    await retry();
+    expect(versions).toEqual([['Dawn', 'Once upon a tide. The keeper woke.']]);
+    expect(status()).toBe('Saved · revision 3');
+    expect(screen.queryByText('Show the version waiting for the server')).toBeNull();
+    expect(unload().defaultPrevented).toBe(false);
+  });
+
+  it('queues each text clicked while the server is unreachable, in order, and creates them all once it is back', async () => {
+    open();
+    down();
+    type('One.');
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    type('One. Two.');
+    fireEvent.click(saveButton());
+    type('One. Two. Three, not a version.');
+    await elapse();
+    expect(status()).toBe('Not saved · retrying · 2 versions waiting for the server');
+
+    back();
+    await retry();
+    expect(versions).toEqual([
+      [null, 'One.'],
+      [null, 'One. Two.'],
+    ]);
+    expect(document.draft?.content).toBe('One. Two. Three, not a version.');
+    expect(textarea().value).toBe('One. Two. Three, not a version.');
+    expect(status()).toBe('Draft saved · changed since revision 4');
+  });
+
+  it('makes one version of a text clicked twice, whatever the second name', async () => {
+    open();
+    down();
+    type('Once upon a tide. The keeper woke.');
+    // Two clicks before the page renders again.
+    fireEvent.click(saveButton());
+    fireEvent.click(saveButton());
+    await elapse();
+    expect(status()).toBe('Not saved · retrying · 1 version waiting for the server');
+    // That text is already waiting: the button and the name field are disabled, and Ctrl+S adds nothing.
+    expect(saveButton()).toHaveProperty('disabled', true);
+    expect(screen.getByRole('button', { name: 'Name this version' })).toHaveProperty('disabled', true);
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    await elapse();
+    expect(status()).toBe('Not saved · retrying · 1 version waiting for the server');
+
+    back();
+    await retry();
+    expect(versions).toEqual([[null, 'Once upon a tide. The keeper woke.']]);
+    expect(saveButton()).toHaveProperty('disabled', true);
+  });
+
+  it('says "Saving version…" while the request is out, then the revision, with nothing in between', async () => {
+    open();
+    type('Once upon a tide. The keeper woke.');
+    await elapse(1000);
+    const seen: string[] = [];
+    const record = () => {
+      const text = status() ?? '';
+      if (seen.at(-1) !== text) seen.push(text);
+    };
+    const observer = new MutationObserver(record);
+    observer.observe(screen.getAllByRole('status')[0] as Node, { subtree: true, characterData: true, childList: true });
+    record();
     holding = true;
     fireEvent.click(saveButton());
     await elapse();
-    // The message goes as soon as the writer tries again.
-    expect(notice()).toBeUndefined();
+    expect(status()).toBe('Saving version…');
     await answerHeld();
     await elapse();
-    expect(versions).toEqual([[null, 'Once upon a tide. The keeper woke.']]);
-    expect(notice()).toBeUndefined();
+    observer.disconnect();
+    expect(seen).toEqual(['Draft saved · changed since revision 2', 'Saving version…', 'Saved · revision 3']);
   });
 
-  it('Ctrl+S says so too', async () => {
+  it('lists a version the server refuses, with its reason, and goes on with the next one', async () => {
     open();
-    down();
-    type('Once upon a tide. The keeper woke.');
-    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    fail = (method) => (method === 'POST' ? reply(413, { statusCode: 413, message: 'Payload too large' }) : undefined);
+    type('Once upon a tide. A text the server refuses as a version.');
+    saveNamed('Too big');
     await elapse();
-    expect(notice()).toBe(unreachableNotice);
-  });
-
-  it('says so for a named version too, whose field closes as when it is saved', async () => {
-    open();
-    down();
-    type('Once upon a tide. The keeper woke.');
-    fireEvent.click(screen.getByRole('button', { name: 'Name this version' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Version name' }), { target: { value: 'Dawn' } });
-    fireEvent.submit(screen.getByRole('textbox', { name: 'Version name' }));
-    await elapse();
-    expect(notice()).toBe(unreachableNotice);
     expect(versions).toEqual([]);
-    // No name is kept for a later text: the next version is named, or not, when it is saved.
-    expect(screen.queryByRole('textbox', { name: 'Version name' })).toBeNull();
-  });
+    expect(screen.getByText('The server refused this version: it is not in the history.')).toBeTruthy();
+    expect(screen.getByText('Version “Too big”')).toBeTruthy();
+    // The draft is saved; the held version is listed below, not in the status.
+    expect(status()).toBe('Draft saved · changed since revision 2');
+    expect(unload().defaultPrevented).toBe(true);
 
-  it('says to save again, no longer to wait, once the draft is saved', async () => {
-    open();
-    down();
-    type('Once upon a tide. The keeper woke.');
+    back();
+    type('Once upon a tide. Shorter.');
     fireEvent.click(saveButton());
     await elapse();
-    expect(notice()).toBe(unreachableNotice);
-
-    // The autosave's retry gets through.
-    back();
-    await elapse(60_000);
-    expect(screen.getAllByRole('status')[0]?.textContent).not.toContain('retrying');
-    expect(notice()).toBe('Version not saved: your text could not be saved at that moment. Save the version again.');
-    expect(versions).toEqual([]);
+    expect(versions).toEqual([[null, 'Once upon a tide. Shorter.']]);
+    expect(screen.getByText('Version “Too big”')).toBeTruthy();
   });
 
-  it('gives way to a conflict, which has its own banner', async () => {
+  it('holds the version when another device changed the draft, and shows the conflict', async () => {
     open();
     down();
     type('Mine.');
     fireEvent.click(saveButton());
     await elapse();
-    expect(notice()).toBe(unreachableNotice);
 
     // Back, with a draft changed elsewhere.
     document = { ...document, draft: { content: 'Theirs.', draftVersion: 4, baseRevision: 2 } };
     back();
-    await elapse(60_000);
+    await retry();
+    expect(versions).toEqual([]);
     expect(screen.getByRole('alert').textContent).toContain('This text was also changed on another device.');
-    expect(notice()).toBeUndefined();
+    expect(screen.getByText(/The text was changed on another device before this version was confirmed\./)).toBeTruthy();
+    expect(textarea().value).toBe('Mine.');
+    expect(document.draft?.content).toBe('Theirs.');
   });
 
-  it('says why when the server answers with an error the autosave retries', async () => {
+  it('holds the version when the document was deleted, and says so', async () => {
     open();
-    fail = (method) => (method === 'PUT' ? reply(500, { statusCode: 500, message: 'Database is down' }) : undefined);
+    type('Once upon a tide. The keeper woke.');
+    await elapse(1000);
+    fail = (method) => (method === 'POST' ? documentNotFound() : undefined);
+    fireEvent.click(saveButton());
+    await elapse();
+    expect(versions).toEqual([]);
+    expect(screen.getByText(/The document was deleted with its history/)).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('This document was deleted elsewhere');
+    expect(textarea().value).toBe('Once upon a tide. The keeper woke.');
+  });
+
+  it('refuses to delete while a version waits or is held, and says why', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    open();
+    down();
     type('Once upon a tide. The keeper woke.');
     fireEvent.click(saveButton());
     await elapse();
-    expect(notice()).toBe(
-      'Version not saved: your text could not be saved first (Database is down). It is kept and saved again on its own; save the version again once it is saved.',
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Not deleted: a version, a merge or a restore is in progress. Delete once it has finished.',
     );
-  });
 
-  it('shows no such message for a draft changed elsewhere: it has its own', async () => {
-    open();
-    document = { ...document, draft: { content: 'Theirs.', draftVersion: 4, baseRevision: 2 } };
-    type('Mine.');
-    fireEvent.click(saveButton());
-    await elapse();
-    expect(screen.getByRole('alert').textContent).toContain('This text was also changed on another device.');
-    expect(notice()).toBeUndefined();
-  });
-
-  it('shows no such message for a refused text: it has its own', async () => {
-    open();
-    fail = (method) => (method === 'PUT' ? reply(413, { statusCode: 413, message: 'Too large' }) : undefined);
-    type('Once upon a tide. And a very long text.');
-    fireEvent.click(saveButton());
-    await elapse();
-    expect(screen.getByRole('alert').textContent).toContain('The server refused this text');
-    expect(notice()).toBeUndefined();
+    fail = (method) => (method === 'POST' ? reply(413, { statusCode: 413, message: 'Payload too large' }) : undefined);
+    await retry();
+    expect(screen.getByText('The server refused this version: it is not in the history.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Not deleted: the versions listed below were not confirmed by the server. Copy what you need and discard them first.',
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    confirm.mockRestore();
   });
 });

@@ -201,7 +201,8 @@ describe('the versions waiting for the server, in the status', () => {
 
     holdVersionAnswers = true;
     await elapse(1000);
-    expect(status()).toBe('Saving… · 1 version waiting for the server');
+    // The write in flight is the run of the queue.
+    expect(status()).toBe('Saving version…');
     holdVersionAnswers = false;
     for (const answer of release.splice(0)) answer();
     await elapse(1000);

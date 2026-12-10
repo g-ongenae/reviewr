@@ -431,6 +431,58 @@ describe('The blank page', () => {
     expect(status()).toBe('Saved · revision 1');
   });
 
+  it('creates the page, then the version of the text at the click, with its name, typed text left out', async () => {
+    start();
+    await elapse();
+    hold = (call) => call.path === '/documents' && call.method === 'POST';
+    type('Il était une fois.');
+    fireEvent.click(screen.getByRole('button', { name: 'Name this version' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Version name' }), { target: { value: 'Début' } });
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Version name' }));
+    await elapse();
+    expect(status()).toBe('Saving version…');
+    expect(screen.getByRole('button', { name: 'Save version' })).toHaveProperty('disabled', true);
+    type('Il était une fois. Puis la suite.');
+
+    await releaseHeld();
+    await elapse(1000);
+    const { id } = only(creates()).body as CreateDraftDocumentInput;
+    const version = only(calls.filter((call) => call.path === `/documents/${id}/revisions` && call.method === 'POST'));
+    expect((version.body as CreateRevisionInput).name).toBe('Début');
+    expect(db.get(id)).toMatchObject({
+      revision: 1,
+      content: 'Il était une fois.',
+      draft: { content: 'Il était une fois. Puis la suite.' },
+    });
+    expect(textarea().value).toBe('Il était une fois. Puis la suite.');
+    expect(status()).toBe('Draft saved · changed since revision 1');
+  });
+
+  it('says that no version was saved while the page cannot be created, and saves it on the next click', async () => {
+    start();
+    await elapse();
+    intercept = () => reply(503);
+    type('La mer monte.');
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+    await elapse();
+    expect(
+      screen.getByText(
+        'Version not saved: this page is not on the server yet. Your text is kept and sent again on its own; save the version once it is saved.',
+      ),
+    ).toBeTruthy();
+    expect(status()).toBe('Not saved · retrying');
+
+    intercept = () => undefined;
+    await elapse(2000);
+    expect(status()).toBe('No version yet · draft saved');
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+    await elapse();
+    expect(screen.queryByText(/Version not saved/)).toBeNull();
+    const { id } = only(creates().slice(-1)).body as CreateDraftDocumentInput;
+    expect(db.get(id)).toMatchObject({ revision: 1, content: 'La mer monte.' });
+    expect(status()).toBe('Saved · revision 1');
+  });
+
   it('guards the text when leaving before or during the creation, and creates it in the background', async () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     start();

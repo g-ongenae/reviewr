@@ -204,6 +204,55 @@ afterEach(async () => {
 });
 
 describe('Restore into editor', () => {
+  it('waits for a version being saved, then keeps nothing twice and restores', async () => {
+    open();
+    type('A text saved as a version.');
+    await openRevision1();
+    hold = (call) => call.method === 'POST';
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+    await elapse();
+    fireEvent.click(restoreButton());
+    await elapse();
+    expect(restoreButton().textContent).toBe('Restoring…');
+    expect(textarea().value).toBe('A text saved as a version.');
+
+    await releaseHeld();
+    await elapse();
+    // The version was made from the queue; the restore's keep found that text already the head.
+    expect(revisions.map(({ name, content }) => [name, content]).slice(2)).toEqual([
+      [null, 'A text saved as a version.'],
+    ]);
+    expect(textarea().value).toBe('An old text.');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('restores nothing while a version waits for an unreachable server, and says why', async () => {
+    open();
+    type('A text saved as a version.');
+    intercept = (call) => (call.method === 'GET' ? undefined : reply(503));
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+    await elapse();
+    await openRevision1();
+    fireEvent.click(restoreButton());
+    await elapse();
+    expect(screen.getByRole('alert').textContent).toBe(
+      'Not restored: your current text could not be kept as a version first (the server is unreachable). It is still in the editor.',
+    );
+    expect(textarea().value).toBe('A text saved as a version.');
+    expect(screen.getAllByRole('status')[0]?.textContent).toBe(
+      'Not saved · retrying · 1 version waiting for the server',
+    );
+
+    // Back: the version is created on its own, and a second restore goes through.
+    intercept = () => undefined;
+    await elapse(60_000);
+    expect(revisions.at(-1)).toMatchObject({ revision: 3, name: null, content: 'A text saved as a version.' });
+    fireEvent.click(restoreButton());
+    await elapse();
+    expect(textarea().value).toBe('An old text.');
+    expect(revisions).toHaveLength(3);
+  });
+
   it('keeps a draft in no version as "Before restore", then restores the old title and text', async () => {
     open();
     type('A draft never saved as a version.');
