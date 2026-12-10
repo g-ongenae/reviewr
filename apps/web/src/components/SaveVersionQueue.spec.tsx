@@ -183,9 +183,13 @@ describe('"Save version" through the queue of versions', () => {
     open();
     down();
     type('Once upon a tide. The keeper woke.');
-    // Two clicks before the page renders again.
-    fireEvent.click(saveButton());
-    fireEvent.click(saveButton());
+    fireEvent.click(screen.getByRole('button', { name: 'Name this version' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Version name' }), { target: { value: 'Dawn' } });
+    // An unnamed click, then the named one, before the page renders again.
+    act(() => {
+      saveButton().click();
+      screen.getByRole('button', { name: 'Save' }).click();
+    });
     await elapse();
     expect(status()).toBe('Not saved · retrying · 1 version waiting for the server');
     // That text is already waiting: the button and the name field are disabled, and Ctrl+S adds nothing.
@@ -201,7 +205,30 @@ describe('"Save version" through the queue of versions', () => {
     expect(saveButton()).toHaveProperty('disabled', true);
   });
 
-  it('says "Saving version…" while the request is out, then the revision, with nothing in between', async () => {
+  it('saves the head’s text again as a newer version when another version waits before it', async () => {
+    open();
+    down();
+    type('Once upon a tide. The keeper woke.');
+    fireEvent.click(saveButton());
+    await elapse();
+    // Back to the head's text: after the waiting version, it is a new version again.
+    type('Once upon a tide.');
+    expect(saveButton()).toHaveProperty('disabled', false);
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
+    await elapse();
+    // The text on screen is the draft the server confirmed; the two versions wait.
+    expect(status()).toBe('Retrying · 2 versions waiting for the server');
+
+    back();
+    await retry();
+    expect(versions).toEqual([
+      [null, 'Once upon a tide. The keeper woke.'],
+      [null, 'Once upon a tide.'],
+    ]);
+    expect(status()).toBe('Saved · revision 4');
+  });
+
+  it('from a saved draft, says "Saving version…" while the request is out, then the revision, with nothing in between', async () => {
     open();
     type('Once upon a tide. The keeper woke.');
     await elapse(1000);
@@ -223,25 +250,28 @@ describe('"Save version" through the queue of versions', () => {
     expect(seen).toEqual(['Draft saved · changed since revision 2', 'Saving version…', 'Saved · revision 3']);
   });
 
-  it('lists a version the server refuses, with its reason, and goes on with the next one', async () => {
+  it('lists a version the server refuses, with its reason, and goes on with the one waiting after it', async () => {
     open();
-    fail = (method) => (method === 'POST' ? reply(413, { statusCode: 413, message: 'Payload too large' }) : undefined);
+    down();
     type('Once upon a tide. A text the server refuses as a version.');
     saveNamed('Too big');
     await elapse();
-    expect(versions).toEqual([]);
-    expect(screen.getByText('The server refused this version: it is not in the history.')).toBeTruthy();
-    expect(screen.getByText('Version “Too big”')).toBeTruthy();
-    // The draft is saved; the held version is listed below, not in the status.
-    expect(status()).toBe('Draft saved · changed since revision 2');
-    expect(unload().defaultPrevented).toBe(true);
-
-    back();
     type('Once upon a tide. Shorter.');
     fireEvent.click(saveButton());
     await elapse();
+    expect(status()).toBe('Not saved · retrying · 2 versions waiting for the server');
+
+    // Back, refusing the first version request only.
+    let refusals = 1;
+    fail = (method) =>
+      method === 'POST' && refusals-- > 0 ? reply(413, { statusCode: 413, message: 'Payload too large' }) : undefined;
+    await retry();
     expect(versions).toEqual([[null, 'Once upon a tide. Shorter.']]);
+    expect(screen.getByText('The server refused this version: it is not in the history.')).toBeTruthy();
     expect(screen.getByText('Version “Too big”')).toBeTruthy();
+    // The held version is listed below, not in the status.
+    expect(status()).toBe('Saved · revision 3');
+    expect(unload().defaultPrevented).toBe(true);
   });
 
   it('holds the version when another device changed the draft, and shows the conflict', async () => {

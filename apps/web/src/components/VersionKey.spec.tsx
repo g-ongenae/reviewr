@@ -337,7 +337,7 @@ describe('"Save version" on a draft whose counter moved, with the same text', ()
     expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Start writing…').value).toBe('Mine.');
   });
 
-  it('waits after three tries when the counter keeps moving, and is created once it stays, without another click', async () => {
+  it('waits after three retries when the counter keeps moving, and is created once it stays, without another click', async () => {
     open();
     await typeAndSave('Mine.');
     beforePost = () => draftElsewhere('Mine.');

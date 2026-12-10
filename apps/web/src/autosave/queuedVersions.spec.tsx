@@ -277,30 +277,45 @@ describe('the registry’s queue of versions', () => {
     expect(calls).toEqual([]);
   });
 
-  it('queues nothing for a page whose document does not exist yet, then queues on the same entry once created', async () => {
+  it('queues a version on a page whose document does not exist yet, and sends it only once the document is created', async () => {
     exists = false;
     queryClient.removeQueries({ queryKey: queryKeys.document('doc') });
     const page = openEditor(blankDocument('doc'), true);
-    act(() => page.result.current.autosave.autosave.edit('a first text'));
-    expect(queueVersion(queryClient, 'doc', 'a first text')).toBe(false);
     expect(queueVersion(queryClient, 'unknown', 'a text')).toBe(false);
-    expect(page.result.current.versions).toEqual({ waiting: [], held: [] });
-
-    // The autosave creates the document; the same machine can now queue, on head 0.
-    const entry = entryOf(queryClient, 'doc');
-    await elapse(1000);
-    expect(server.draft?.content).toBe('a first text');
-    expect(entryOf(queryClient, 'doc')).toBe(entry);
     act(() => {
+      page.result.current.autosave.autosave.edit('a first text');
       expect(queueVersion(queryClient, 'doc', 'a first text', 'First')).toBe(true);
     });
+    expect(page.result.current.versions.waiting).toHaveLength(1);
+
+    // The machine's own save creates the document first; the version follows, on head 0.
     await elapse(1000);
+    expect(calls.filter((call) => call.method !== 'GET').map((call) => `${call.method} ${call.path}`)).toEqual([
+      'POST /documents',
+      'PUT /documents/doc/draft',
+      'POST /documents/doc/revisions',
+    ]);
     expect(versionRequests().map((call) => call.body)).toEqual([
       expect.objectContaining({ name: 'First', baseRevision: null }),
     ]);
     expect(versions).toEqual([{ name: 'First', content: 'a first text' }]);
     expect(server.revision).toBe(1);
     expect(page.result.current.versions.waiting).toEqual([]);
+  });
+
+  it('sends nothing for a version queued on a blank page that is never created', async () => {
+    exists = false;
+    queryClient.removeQueries({ queryKey: queryKeys.document('doc') });
+    const page = openEditor(blankDocument('doc'), true);
+    act(() => {
+      page.result.current.autosave.autosave.edit('a first text');
+      queueVersion(queryClient, 'doc', 'a first text');
+      page.result.current.autosave.autosave.edit('');
+    });
+    await elapse(60_000);
+    expect(calls.filter((call) => call.method !== 'GET')).toEqual([]);
+    // The version is still listed, with its text.
+    expect(page.result.current.versions.waiting.map((version) => version.text)).toEqual(['a first text']);
   });
 
   it('sends a version request whose answer was lost again under the same key: one version', async () => {
