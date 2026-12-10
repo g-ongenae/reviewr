@@ -91,8 +91,8 @@ export const DocumentView = ({
           <div className="held-texts">
             <p>
               This device kept {waiting.length === 1 ? 'a text' : 'texts'} of yours for this document that the server
-              does not have yet. {waiting.length === 1 ? 'It is' : 'They are'} saved once the server is back; until
-              then, copy what you need.
+              may not have. {waiting.length === 1 ? 'It is' : 'They are'} checked against the server’s text once it can
+              be read; until then, copy what you need.
             </p>
             {waiting.map((text) => (
               <HeldText key={text} label={keptCopyLabel} text={text} />
@@ -138,7 +138,9 @@ export const DocumentView = ({
   }
 
   if (document.isPending) return loading;
-  if (document.isError) {
+  // A read again that failed (the server unreachable, an uncoded 404) keeps the editor open on the document last read:
+  // unmounting it would drop what lives only in it (a title not saved yet, a hand edit in the merge view).
+  if (document.data === undefined) {
     // An uncoded 404 (a proxy, an unknown route) is not the API saying anything of the document.
     const message = inlineFailure(document.error);
     return (
@@ -147,7 +149,12 @@ export const DocumentView = ({
         {message === undefined ? (
           <p className="muted">This document will open as soon as the server is back.</p>
         ) : (
-          <p className="error">Could not load this document: {message}</p>
+          <>
+            <p className="error">Could not load this document: {message}</p>
+            <button type="button" onClick={() => void document.refetch()}>
+              Try again
+            </button>
+          </>
         )}
         {/* The versions this tab's queue has for it stay reachable while the editor cannot open. */}
         <HeldVersions id={id} />

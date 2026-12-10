@@ -352,6 +352,9 @@ describe('Editor autosave', () => {
     await elapse(1000);
     expect(status()).toBe('Title not saved · retrying');
     expect(screen.getAllByRole('status')[0]?.getAttribute('title')).toBe('The server did not answer for this document');
+    // Sent again after each failure, not only after the first.
+    await elapse(10_000);
+    expect(calls.filter((call) => call.method === 'PATCH')).toHaveLength(3);
 
     intercept = () => undefined;
     await elapse(5000);

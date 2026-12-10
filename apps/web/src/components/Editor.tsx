@@ -144,7 +144,7 @@ const stopText = (stop: Stop): string => {
     case 'moved':
       return 'The other device changed the text again, so your merged text was not applied.';
     case 'failed': {
-      const error = inlineError(stop.error);
+      const error = inlineFailure(stop.error);
       return `The merge could not be finished${error ? ` (${error})` : ''}.`;
     }
     case 'changed':
@@ -219,12 +219,14 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   const titleWaits = titleRetry && refused(rename.error);
 
   // The title is saved soon after the writer stops typing, once the document exists; a failed rename is sent again
-  // after a while.
+  // after a while, after each failure (`submittedAt`: an answer as quick as its request leaves the other values as
+  // they were).
+  const titleSent = rename.submittedAt;
   useEffect(() => {
     if (isNew || !titleDirty || rename.isPending || titleWaits) return;
     const timer = setTimeout(() => sendTitle(title, titleEdit), titleRetry ? titleRetryMs : titleDebounceMs);
     return () => clearTimeout(timer);
-  }, [isNew, title, titleEdit, titleDirty, rename.isPending, titleRetry, titleWaits, sendTitle]);
+  }, [isNew, title, titleEdit, titleDirty, rename.isPending, titleRetry, titleWaits, sendTitle, titleSent]);
 
   /**
    * Saves a version: the draft first, then the server's draft of the counter the machine holds as confirmed becomes a

@@ -73,6 +73,12 @@ const fakeApi = ({ method, path, body }: Call): Response => {
   if (document?.draft === undefined) return notFound();
   const { draft } = document;
   if (method === 'GET' && sub === undefined) return reply(200, document);
+  if (method === 'PATCH' && sub === undefined) {
+    const { title } = body as { title: string | null };
+    const renamed = { ...document, title: title?.trim() ? title : null };
+    db.set(document.id, renamed);
+    return reply(200, renamed);
+  }
   if (method === 'DELETE' && sub === undefined) {
     db.delete(document.id);
     return reply(204);
@@ -540,18 +546,20 @@ describe('a document deleted elsewhere', () => {
   });
 
   it.each([404, 410])(
-    'never takes a read answered %i without the API’s code for a deletion: it is retried, the text kept',
+    'never takes a read answered %i without the API’s code for a deletion: it is retried, the editor kept',
     async (code) => {
       const later = `${typed} Il dormait enfin.`;
       await open();
       type(typed);
       await elapse(1000);
-      // A proxy or an unknown route answers the reads and the draft saves.
+      // A proxy or an unknown route answers the reads, the draft saves and the renames.
       intercept = (call) =>
         call.path === '/documents/doc-1' || call.path === '/documents/doc-1/draft'
           ? reply(code, { statusCode: code, message: 'x' })
           : undefined;
       type(later);
+      const titleField = () => screen.getByPlaceholderText<HTMLInputElement>(/^Untitled/);
+      fireEvent.change(titleField(), { target: { value: 'Le phare éteint' } });
       const reads = () => calls.filter((call) => call.method === 'GET' && call.path === '/documents/doc-1').length;
       const before = reads();
       act(() => void queryClient.refetchQueries({ queryKey: queryKeys.document('doc-1') }));
@@ -561,22 +569,42 @@ describe('a document deleted elsewhere', () => {
       expect(recovery()).toBeNull();
       expect(isNotFoundPage()).toBe(false);
       expect(entryOf(queryClient, 'doc-1')?.deleted).toBe(false);
-      expect(screen.getByText(/^Could not load this document/).textContent).toBe(
-        'Could not load this document: The server did not answer for this document',
-      );
       expect(document.body.textContent).not.toMatch(/deleted|not found|refused|404/i);
-      // The text is kept, and still sent.
-      expect(entryOf(queryClient, 'doc-1')?.autosave.getSnapshot().content).toBe(later);
+      // The editor stays, with the text and the title not saved yet, both still sent.
+      expect(textarea().value).toBe(later);
+      expect(titleField().value).toBe('Le phare éteint');
       expect(unload().defaultPrevented).toBe(true);
 
       intercept = () => undefined;
       await elapse(30_000);
       expect(server().draft?.content).toBe(later);
+      expect(server().title).toBe('Le phare éteint');
       await refetch();
       expect(textarea().value).toBe(later);
       expect(unload().defaultPrevented).toBe(false);
     },
   );
+
+  it('says a first read answered 404 without the API’s code failed, and reads again on "Try again"', async () => {
+    queryClient.removeQueries({ queryKey: queryKeys.document('doc-1') });
+    intercept = (call) =>
+      call.method === 'GET' && call.path === '/documents/doc-1'
+        ? reply(404, { statusCode: 404, message: 'x' })
+        : undefined;
+    await open();
+    await elapse(10_000);
+    expect(recovery()).toBeNull();
+    expect(isNotFoundPage()).toBe(false);
+    expect(screen.getByText(/^Could not load this document/).textContent).toBe(
+      'Could not load this document: The server did not answer for this document',
+    );
+    expect(document.body.textContent).not.toMatch(/deleted|not found|refused|404/i);
+
+    intercept = () => undefined;
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await elapse();
+    expect(textarea().value).toBe('Il était une fois.');
+  });
 
   it('shows "not found" for a text saved and left before the document was deleted elsewhere', async () => {
     // Once its text was saved and its editor left, the tab released the document: it no longer holds that text, so
