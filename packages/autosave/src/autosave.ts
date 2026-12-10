@@ -54,8 +54,10 @@ export interface AutosaveOptions {
   /**
    * The queue of versions saved while the server is unreachable, and the document's head revision when the editor was
    * opened. The machine runs the queue as its own write, from its base and the head, before it saves the local text.
+   * `ready` says whether the queue may run (default: always): for a document not created yet, the local text is sent
+   * first, which creates it, and the versions wait until then.
    */
-  versions?: { queue: VersionQueue; head: number };
+  versions?: { queue: VersionQueue; head: number; ready?: () => boolean };
 }
 
 interface CommonState {
@@ -225,10 +227,16 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
   const needsSave = () => uncertain || content !== base.content || waiting() > 0;
   /**
    * Whether the next write is a run of the queue: versions wait, the machine is not stopped, and no draft save of its
-   * own is unknown (the queue would take that text for another device's: the draft save goes first and settles it).
+   * own is unknown (the queue would take that text for another device's: the draft save goes first and settles it), and
+   * the queue may run (`ready`).
    */
   const runsVersions = () =>
-    waiting() > 0 && !inFlight && server === undefined && !uncertain && refusal?.permanent !== true;
+    waiting() > 0 &&
+    !inFlight &&
+    server === undefined &&
+    !uncertain &&
+    refusal?.permanent !== true &&
+    (options.versions?.ready?.() ?? true);
   /** A run of the queue is in flight: a refusal of the local text does not govern it. */
   let running = false;
 
@@ -366,6 +374,9 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
       clearTimer();
       rejected = true;
       settleFlushes('rejected', true);
+    } else if (!run && !uncertain && content === base.content) {
+      // Only versions wait, and the queue may not run yet (`ready`): nothing to send until then.
+      clearTimer();
     } else if (mode === 'now') {
       clearTimer();
       inFlight = true;

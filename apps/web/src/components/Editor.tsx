@@ -108,11 +108,6 @@ const titleRetryMs = 5000;
 const refused = (error: unknown): boolean =>
   error instanceof ApiError && error.status < 500 && !isUncodedNotFound(error);
 
-/** "Save version" on a page not created yet: the creation did not get through, so no version could be queued. */
-const notCreated = new Error('The page is not created yet');
-const firstVersionNotSaved =
-  'Version not saved: this page is not on the server yet. Your text is kept and sent again on its own; save the version once it is saved.';
-
 /** What happened to a merged text that was not applied. */
 const stopText = (stop: Stop): string => {
   switch (stop.reason) {
@@ -211,26 +206,11 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
 
   /** The versions of this document waiting for the server, and those held (see `HeldVersions`). */
   const queued = useQueuedVersions(document.id);
-  /** The text of the last version waiting: a click on the same text adds nothing (see `saveVersion`). */
-  const lastQueued = queued.waiting.at(-1)?.text;
-
   /**
-   * "Save version" on a page whose document does not exist yet: its first save is its creation, and only a document
-   * that exists has a queue. The text is saved first, which creates the document, then the version of the text at the
-   * click is queued as for any document. When the creation does not get through, nothing is queued and the writer is
-   * told (a conflict or a refused text has its own notice).
+   * Whether "Save version" has something to save: the text differs from the last version waiting, or from the head when
+   * none waits. A click on the text of the last version waiting adds nothing (see `saveVersion`).
    */
-  const firstVersion = useMutation({
-    mutationFn: async ({ name, text }: { name: string | undefined; text: string }) => {
-      const flushed = await autosave.flush();
-      if (flushed === 'failed') throw notCreated;
-      // A conflict or a refused text has its own notice; an editor gone has nobody to tell.
-      if (flushed !== 'saved') return;
-      if (!queueVersion(queryClient, document.id, text, name)) throw notCreated;
-      // Sent now, not after the debounce.
-      void autosave.flush();
-    },
-  });
+  const newVersion = content !== (queued.waiting.at(-1)?.text ?? head.content);
 
   /** The name of the next version, while the writer gives one. */
   const [versionName, setVersionName] = useState<string | undefined>(undefined);
@@ -250,12 +230,11 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
     const named = trimmed === '' ? undefined : trimmed;
     remove.reset();
     setDeleteRefused(undefined);
-    firstVersion.reset();
-    // A second click on the same text before this render saw the first one: the version is already queued.
+    // A second click on the same text before this render saw the first one: the version is already queued. A page not
+    // created yet is created by the flush, and its version waits until then.
     const waiting = entryOf(queryClient, document.id)?.versions.getSnapshot().waiting;
-    if (waiting?.at(-1)?.text !== content) {
-      if (queueVersion(queryClient, document.id, content, named)) void autosave.flush();
-      else firstVersion.mutate({ name: named, text: content });
+    if (waiting?.at(-1)?.text !== content && queueVersion(queryClient, document.id, content, named)) {
+      void autosave.flush();
     }
     if (versionName !== undefined) {
       setVersionName(undefined);
@@ -337,8 +316,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
       state,
       revision: document.revision,
       // A version waiting for the server is a version in progress.
-      writing:
-        firstVersion.isPending || queued.waiting.length > 0 || sessionState.running || restores.restoring !== undefined,
+      writing: queued.waiting.length > 0 || sessionState.running || restores.restoring !== undefined,
     });
     // Held versions are in no history: deleting the document would leave them where nothing shows them.
     const refused =
@@ -351,18 +329,14 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
     setDeleteRefused(refused);
     if (refused !== undefined || 'refused' in decision) return;
     if (!window.confirm('Delete this document and its whole history?')) return;
-    firstVersion.reset();
     remove.mutate(decision.seen);
   };
 
   const canSave =
     !frozen &&
-    changedSinceVersion &&
+    newVersion &&
     // A blank page is never created: there is nothing to save as a version.
     (!isNew || content.trim() !== '') &&
-    !firstVersion.isPending &&
-    // That text is already waiting to be saved as a version.
-    content !== lastQueued &&
     state.status !== 'conflict' &&
     state.status !== 'rejected';
   const saveNow = useEffectEvent(() => {
@@ -387,9 +361,6 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
 
   // Closing the page is guarded for every document at once, by `useAutosaveGuard` in the app.
 
-  // A version that cannot be created is held and listed with its reason (`HeldVersions`); only a page not created yet
-  // queues nothing.
-  const actionError = firstVersion.isError ? firstVersionNotSaved : undefined;
   /** Why the last delete deleted nothing: shown above any other notice, until the writer does something else. */
   const deleteError = deleteRefused ?? inlineFailure(remove.error);
   const { result: pendingResult, stop } = sessionState;
@@ -397,9 +368,8 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   const showReconciliation = reconciling && state.status === 'conflict';
   const historyLabel = showHistory ? 'Hide history' : 'History';
   /** The text's state first; then the title's, while it is not saved. */
-  const status = firstVersion.isPending
-    ? 'Saving version…'
-    : isNew && state.status === 'saved'
+  const status =
+    isNew && state.status === 'saved'
       ? // The blank page: nothing typed yet, or only a title, saved with the text once there is one.
         titleDirty
         ? 'Unsaved changes'
@@ -412,7 +382,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   /** `waiting` gives the status its own line on a narrow screen, where the count would be cut off. */
   const statusClass = [
     'status',
-    ...(state.status === 'saved' && !firstVersion.isPending && !titleDirty ? [] : ['dirty']),
+    ...(state.status === 'saved' && !titleDirty ? [] : ['dirty']),
     ...((state.versions?.waiting ?? 0) > 0 ? ['waiting'] : []),
   ].join(' ');
   const statusTooltip =
@@ -564,13 +534,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
               </div>
             )
           )
-        ) : (
-          actionError && (
-            <div className="banner error" role="status">
-              {actionError}
-            </div>
-          )
-        )}
+        ) : null}
 
         {hidden.length > 0 && (
           <div className="held-texts">

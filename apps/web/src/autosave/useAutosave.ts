@@ -415,12 +415,13 @@ const entryFor = (
       return result.kind === 'saved' ? { kind: 'failed', error } : result;
     }
   };
-  // The queue's draft saves are never a creation: no version is queued before the document exists (`queueVersion`).
+  // The queue's draft saves are never a creation: a version queued before the document exists waits until the
+  // machine's own save created it (`ready`).
   const versions = createVersionQueue({ saveDraft, createVersion, newKey: newDocumentId });
   const machine = createAutosave({
     base: draft,
     save: (draft) => (creating ? createDocument(draft) : saveDraft(draft)),
-    versions: { queue: versions, head },
+    versions: { queue: versions, head, ready: () => !creating },
   });
   const entry: Entry = {
     // Every edit goes through here: the entry remembers that the writer typed in this document.
@@ -1019,12 +1020,12 @@ const noVersions: VersionQueueState = { waiting: [], held: [] };
 
 /**
  * Queues a version of `text`, as on screen at the click, with its optional name: the document's machine sends it once
- * the server answers. Answers `false`, queuing nothing, when this tab has no machine for the document or its document
- * does not exist yet (its first save is its creation; the queue is for documents that exist).
+ * the server answers. For a document that does not exist yet, it waits until the machine's own save created it (its
+ * first save is its creation). Answers `false`, queuing nothing, when this tab has no machine for the document.
  */
 export const queueVersion = (queryClient: QueryClient, id: string, text: string, name?: string): boolean => {
   const entry = registryOf(queryClient).get(id);
-  if (entry === undefined || entry.uncreated()) return false;
+  if (entry === undefined) return false;
   entry.versions.enqueue(text, name);
   return true;
 };
