@@ -180,8 +180,24 @@ describe('createAutosave with a version queue', () => {
       status: 'saved',
       content: 'Three',
       base: { content: 'Three', draftVersion: 4 },
-      versions: { waiting: 0, head: 3 },
+      versions: { waiting: 0, head: 3, running: false },
     });
+  });
+
+  it('says that a run is in flight until it ends, also after its last version left the waiting ones', async () => {
+    autosave.edit('One');
+    expect(await autosave.flush()).toBe('saved');
+    queue.enqueue('One');
+    void autosave.flush();
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'saving', versions: { waiting: 1, running: true } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Every state between the click and the end of the run is a run in flight; no draft save of its own was sent.
+    const run = states.slice(states.findIndex((state) => state.versions?.running === true));
+    const end = run.findIndex((state) => state.versions?.running !== true);
+    expect(run.slice(0, end).every((state) => state.status === 'saving')).toBe(true);
+    expect(run.slice(0, end).some((state) => state.versions?.waiting === 0)).toBe(true);
+    expect(run[end]).toMatchObject({ status: 'saved', versions: { waiting: 0, head: 2, running: false } });
   });
 
   it('runs a version queued with no text change since the last save', async () => {

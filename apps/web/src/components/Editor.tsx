@@ -78,9 +78,12 @@ const textStatus = (state: AutosaveState, revision: number, changedSinceVersion:
  */
 const statusText = (state: AutosaveState, revision: number, changedSinceVersion: boolean): string => {
   const waiting = state.versions?.waiting ?? 0;
+  // The write in flight is a run of the queue, or the draft save it waits for, and nothing failed yet. A run still ends
+  // for a moment after its last version left the waiting ones.
+  if (state.status === 'saving' && (waiting > 0 || state.versions?.running === true)) {
+    return waiting > 1 ? `Saving ${waiting} versions…` : 'Saving version…';
+  }
   if (waiting === 0) return textStatus(state, revision, changedSinceVersion);
-  // The write in flight is the run of the queue (or the draft save it waits for), and nothing failed yet.
-  if (state.status === 'saving') return waiting === 1 ? 'Saving version…' : `Saving ${waiting} versions…`;
   const confirmed = state.content === state.base.content;
   const text =
     confirmed && state.status === 'unsaved'
@@ -158,8 +161,14 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   const [showStats, toggleStats] = useWritingStatsPanel();
   const todayBaseline = useTodayBaseline(document);
   const previousRevision = useLastRevisionBaseline(document);
+  /**
+   * The head revision as the cache holds it now. A version the queue created is in the cache before this page's query
+   * tells it, while the machine already says what that run confirmed: the status never shows the old head meanwhile.
+   */
+  const cached = queryClient.getQueryData<Document>(queryKeys.document(document.id));
+  const head = cached !== undefined && cached.revision > document.revision ? cached : document;
   /** Whether "Save version" has something to save. */
-  const changedSinceVersion = content !== document.content;
+  const changedSinceVersion = content !== head.content;
   /**
    * Text that leaving the page could lose, even though the autosave keeps trying in the background. A text whose
    * document is not created yet is in no list: only this blank page leads back to it.
@@ -329,10 +338,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
       revision: document.revision,
       // A version waiting for the server is a version in progress.
       writing:
-        firstVersion.isPending ||
-        queued.waiting.length > 0 ||
-        sessionState.running ||
-        restores.restoring !== undefined,
+        firstVersion.isPending || queued.waiting.length > 0 || sessionState.running || restores.restoring !== undefined,
     });
     // Held versions are in no history: deleting the document would leave them where nothing shows them.
     const refused =
@@ -399,7 +405,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
         ? 'Unsaved changes'
         : ''
       : state.status !== 'saved' || !titleDirty
-        ? statusText(state, document.revision, changedSinceVersion)
+        ? statusText(state, head.revision, changedSinceVersion)
         : titleRetry
           ? `Title not saved${titleWaits ? '' : ' · retrying'}`
           : 'Saving title…';

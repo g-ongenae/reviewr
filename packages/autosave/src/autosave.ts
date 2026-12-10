@@ -64,10 +64,11 @@ interface CommonState {
   /** The last draft the server confirmed: what the local text is based on. */
   base: Draft;
   /**
-   * With a queue only: the versions still waiting for the server, and the head revision the machine last knew of (a
-   * run that creates a version moves it). While a version waits, the status is never `saved`.
+   * With a queue only: the versions still waiting for the server, the head revision the machine last knew of (a run
+   * that creates a version moves it), and whether a run of the queue is in flight (it still is for a moment after its
+   * last version left the waiting ones). While a version waits, the status is never `saved`.
    */
-  versions?: { waiting: number; head: number };
+  versions?: { waiting: number; head: number; running: boolean };
 }
 
 /**
@@ -159,9 +160,13 @@ const globalTimers: Timers = {
   clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
 };
 
+/** Whether two states say the same of the queue. */
+const sameVersions = (a: CommonState['versions'], b: CommonState['versions']): boolean =>
+  a?.waiting === b?.waiting && a?.head === b?.head && a?.running === b?.running;
+
 const sameState = (a: AutosaveState, b: AutosaveState): boolean => {
   if (a.status !== b.status || a.content !== b.content || a.base !== b.base) return false;
-  if (a.versions?.waiting !== b.versions?.waiting || a.versions?.head !== b.versions?.head) return false;
+  if (!sameVersions(a.versions, b.versions)) return false;
   if (a.status === 'retrying' && b.status === 'retrying') return a.error === b.error && a.attempt === b.attempt;
   if (a.status === 'conflict' && b.status === 'conflict') return a.server === b.server;
   if (a.status === 'rejected' && b.status === 'rejected') return a.error === b.error && a.permanent === b.permanent;
@@ -229,7 +234,9 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
 
   const computeState = (): AutosaveState => {
     const common: CommonState =
-      queue === undefined ? { content, base } : { content, base, versions: { waiting: waiting(), head } };
+      queue === undefined
+        ? { content, base }
+        : { content, base, versions: { waiting: waiting(), head, running: inFlight && running } };
     if (rejected && refusal !== undefined) {
       return { ...common, status: 'rejected', error: refusal.error, permanent: refusal.permanent };
     }
