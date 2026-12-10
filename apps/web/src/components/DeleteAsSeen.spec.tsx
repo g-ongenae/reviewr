@@ -25,6 +25,8 @@ let holding: Set<string>;
 let held: (() => void)[];
 /** The DELETE fails as if the server were unreachable. */
 let deleteFails: boolean;
+/** The DELETE is answered by a proxy: a 404 without the API's code. */
+let deleteUncoded: boolean;
 
 const release = async () => {
   holding.clear();
@@ -60,6 +62,7 @@ const fakeApi = (method: string, url: URL, body: unknown): Response => {
     return reply(200, server);
   }
   if (deleteFails) return reply(503);
+  if (deleteUncoded) return reply(404, { statusCode: 404, message: 'x' });
   // A bare DELETE deletes, as the API does for builds made before the precondition.
   if (
     url.searchParams.has('revision') &&
@@ -120,6 +123,7 @@ beforeEach(() => {
   holding = new Set();
   held = [];
   deleteFails = false;
+  deleteUncoded = false;
   onDeleted.mockReset();
   queryClient = createQueryClient();
   queryClient.setDefaultOptions({ queries: { refetchOnWindowFocus: false, retry: false, staleTime: Infinity } });
@@ -258,5 +262,20 @@ describe('Deleting a document with the pair the screen showed', () => {
     expect(onDeleted).not.toHaveBeenCalled();
     expect(textField().readOnly).toBe(false);
     expect(textField().value).toBe('Once upon a tide. At dusk.');
+  });
+
+  it('keeps everything, and says neither "deleted" nor "refused", when a proxy answers the delete with a 404', async () => {
+    open();
+    deleteUncoded = true;
+
+    clickDelete();
+    await elapse();
+
+    expect(deletes()).toHaveLength(1);
+    expect(onDeleted).not.toHaveBeenCalled();
+    expect(textField().readOnly).toBe(false);
+    expect(textField().value).toBe('Once upon a tide. At dusk.');
+    expect(screen.getByRole('alert').textContent).toBe('The server did not answer for this document');
+    expect(document.body.textContent).not.toMatch(/deleted|not found|refused/i);
   });
 });

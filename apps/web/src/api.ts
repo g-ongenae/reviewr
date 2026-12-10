@@ -46,3 +46,7 @@ export const describeFailure = (error: unknown): string =>
  */
 export const inlineError = (error: unknown): string | undefined =>
   error === null || error === undefined || isServerUnreachable(error) ? undefined : describeError(error);
+
+/** `inlineError` for a request of a document: an uncoded 404 or 410 is not a refusal (see `describeFailure`). */
+export const inlineFailure = (error: unknown): string | undefined =>
+  isUncodedNotFound(error) ? describeFailure(error) : inlineError(error);

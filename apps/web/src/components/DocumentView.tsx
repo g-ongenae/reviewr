@@ -3,7 +3,7 @@ import { isDocumentNotFound } from '@reviewr/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { useEffect, useEffectEvent, useReducer, useState } from 'react';
-import { describeFailure, inlineError, isUncodedNotFound, queryKeys } from '../api';
+import { inlineFailure, queryKeys } from '../api';
 import {
   blankDocument,
   entryOf,
@@ -140,7 +140,7 @@ export const DocumentView = ({
   if (document.isPending) return loading;
   if (document.isError) {
     // An uncoded 404 (a proxy, an unknown route) is not the API saying anything of the document.
-    const message = isUncodedNotFound(document.error) ? describeFailure(document.error) : inlineError(document.error);
+    const message = inlineFailure(document.error);
     return (
       <div className="padded">
         {toolbarStart}

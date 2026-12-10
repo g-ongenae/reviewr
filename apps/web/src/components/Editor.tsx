@@ -14,7 +14,7 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
-import { api, describeFailure, inlineError, isConflict, isUncodedNotFound, queryKeys } from '../api';
+import { api, describeFailure, inlineError, inlineFailure, isConflict, isUncodedNotFound, queryKeys } from '../api';
 import type { AutosaveState } from '../autosave/autosave';
 import { deleteAsSeen } from '../autosave/autosave';
 import {
@@ -428,7 +428,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   // An unreachable server is reported by the notification; the text stays here, and the autosave keeps trying.
   const actionError = save.isError ? versionError(save.error, state) : undefined;
   /** Why the last delete deleted nothing: shown above any other notice, until the writer does something else. */
-  const deleteError = deleteRefused ?? inlineError(remove.error);
+  const deleteError = deleteRefused ?? inlineFailure(remove.error);
   const { result: pendingResult, stop } = sessionState;
   /** The view replaces the text only while there is a conflict: once it is resolved, the text comes back. */
   const showReconciliation = reconciling && state.status === 'conflict';
