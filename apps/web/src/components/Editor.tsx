@@ -5,6 +5,7 @@ import {
   contentMaxLength,
   describeError,
   displayTitle,
+  isDocumentNotFound,
   isServerUnreachable,
   revisionNameMaxLength,
   titleMaxLength,
@@ -13,7 +14,7 @@ import {
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from 'react';
-import { api, inlineError, isConflict, isNotFound, queryKeys } from '../api';
+import { api, describeFailure, inlineError, inlineFailure, isConflict, isUncodedNotFound, queryKeys } from '../api';
 import type { AutosaveState } from '../autosave/autosave';
 import { deleteAsSeen } from '../autosave/autosave';
 import {
@@ -95,8 +96,12 @@ const titleValue = (typed: string | null): string | null => titleToSend(typed ??
 const titleDebounceMs = 800;
 const titleRetryMs = 5000;
 
-/** Whether the server refused a rename (a 4xx): sending the same title again cannot help, a changed one may. */
-const refused = (error: unknown): boolean => error instanceof ApiError && error.status < 500;
+/**
+ * Whether the server refused a rename (a 4xx): sending the same title again cannot help, a changed one may. Not a 404
+ * or 410 the API did not answer as itself (see `isUncodedNotFound`): that one is sent again later.
+ */
+const refused = (error: unknown): boolean =>
+  error instanceof ApiError && error.status < 500 && !isUncodedNotFound(error);
 
 /** How many times "Save version" sends its request for one reason (the head moved, or only the draft's counter). */
 const versionAttempts = 3;
@@ -139,7 +144,7 @@ const stopText = (stop: Stop): string => {
     case 'moved':
       return 'The other device changed the text again, so your merged text was not applied.';
     case 'failed': {
-      const error = inlineError(stop.error);
+      const error = inlineFailure(stop.error);
       return `The merge could not be finished${error ? ` (${error})` : ''}.`;
     }
     case 'changed':
@@ -214,12 +219,14 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   const titleWaits = titleRetry && refused(rename.error);
 
   // The title is saved soon after the writer stops typing, once the document exists; a failed rename is sent again
-  // after a while.
+  // after a while, after each failure (`submittedAt`: an answer as quick as its request leaves the other values as
+  // they were).
+  const titleSent = rename.submittedAt;
   useEffect(() => {
     if (isNew || !titleDirty || rename.isPending || titleWaits) return;
     const timer = setTimeout(() => sendTitle(title, titleEdit), titleRetry ? titleRetryMs : titleDebounceMs);
     return () => clearTimeout(timer);
-  }, [isNew, title, titleEdit, titleDirty, rename.isPending, titleRetry, titleWaits, sendTitle]);
+  }, [isNew, title, titleEdit, titleDirty, rename.isPending, titleRetry, titleWaits, sendTitle, titleSent]);
 
   /**
    * Saves a version: the draft first, then the server's draft of the counter the machine holds as confirmed becomes a
@@ -423,7 +430,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
   // An unreachable server is reported by the notification; the text stays here, and the autosave keeps trying.
   const actionError = save.isError ? versionError(save.error, state) : undefined;
   /** Why the last delete deleted nothing: shown above any other notice, until the writer does something else. */
-  const deleteError = deleteRefused ?? inlineError(remove.error);
+  const deleteError = deleteRefused ?? inlineFailure(remove.error);
   const { result: pendingResult, stop } = sessionState;
   /** The view replaces the text only while there is a conflict: once it is resolved, the text comes back. */
   const showReconciliation = reconciling && state.status === 'conflict';
@@ -448,7 +455,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
     ...((state.versions?.waiting ?? 0) > 0 ? ['waiting'] : []),
   ].join(' ');
   const statusTooltip =
-    state.status === 'retrying' ? describeError(state.error) : titleRetry ? describeError(rename.error) : status;
+    state.status === 'retrying' ? describeFailure(state.error) : titleRetry ? describeFailure(rename.error) : status;
 
   return (
     <div className="editor-layout">
@@ -560,7 +567,7 @@ export const Editor = ({ document, isNew = false, onOpenPage, onDeleted, toolbar
           <div className="banner error" role="alert">
             <span>
               {state.permanent
-                ? isNotFound(state.error)
+                ? isDocumentNotFound(state.error)
                   ? 'This document was deleted elsewhere: your text is no longer saved. Copy it before leaving.'
                   : `Your text can no longer be saved (${describeError(state.error)}). Copy it before leaving.`
                 : `The server refused this text (${describeError(state.error)}). Change it to save again.`}

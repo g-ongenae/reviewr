@@ -35,6 +35,8 @@ let versions: { name: string | null; content: string }[];
 let unreachable: boolean;
 /** While set, every version request is refused for good (413, too large). */
 let refuseVersions: boolean;
+/** While set, every version request answers this status without the API's code, as a proxy would. */
+let uncodedVersions: 404 | 410 | undefined;
 /** Whether the document exists on the server: a page not created yet does not. */
 let exists: boolean;
 /** While set, the answer of the next version request is lost, although the server made the version. */
@@ -53,7 +55,13 @@ const fakeApi = (method: string, path: string, body: unknown): Response => {
     server = { ...server, id, revision: 0, content: '', draft: { content, draftVersion: 1, baseRevision: null } };
     return reply(200, server);
   }
-  if (!exists) return reply(404, { statusCode: 404, message: 'Not found' });
+  if (!exists)
+    return reply(404, {
+      statusCode: 404,
+      error: 'Not Found',
+      code: 'document_not_found',
+      message: 'Document not found',
+    });
   const draft = server.draft ?? { content: server.content, draftVersion: 1, baseRevision: null };
   if (method === 'PUT' && path === '/documents/doc/draft') {
     const input = body as SaveDraftInput;
@@ -66,6 +74,7 @@ const fakeApi = (method: string, path: string, body: unknown): Response => {
   }
   if (method === 'POST' && path === '/documents/doc/revisions') {
     if (refuseVersions) return reply(413, { statusCode: 413, message: 'Too large' });
+    if (uncodedVersions !== undefined) return reply(uncodedVersions, { statusCode: uncodedVersions, message: 'x' });
     const input = body as CreateRevisionInput;
     const saved = keys.get(input.idempotencyKey ?? '');
     if (saved !== undefined) return reply(200, { ...server, savedRevision: saved });
@@ -133,6 +142,7 @@ beforeEach(() => {
   versions = [];
   unreachable = false;
   refuseVersions = false;
+  uncodedVersions = undefined;
   exists = true;
   loseNextVersion = false;
   keys = new Map();
@@ -307,6 +317,31 @@ describe('the registry’s queue of versions', () => {
     expect(versions).toEqual([{ name: null, content: 'a version' }]);
     expect(editor.result.current.versions).toEqual({ waiting: [], held: [] });
   });
+
+  it.each([404, 410] as const)(
+    'keeps a version waiting while its request answers a %i without the API’s code, then sends it again',
+    async (code) => {
+      const editor = openEditor();
+      uncodedVersions = code;
+      act(() => {
+        editor.result.current.autosave.autosave.edit('a version');
+        queueVersion(queryClient, 'doc', 'a version', 'Kept');
+      });
+      await elapse(10_000);
+      expect(versionRequests().length).toBeGreaterThan(1);
+      expect(editor.result.current.versions.held).toEqual([]);
+      expect(editor.result.current.versions.waiting).toHaveLength(1);
+      expect(entryOf(queryClient, 'doc')?.autosave.getSnapshot()).toMatchObject({ status: 'retrying' });
+      expect(entryOf(queryClient, 'doc')?.deleted).toBe(false);
+
+      uncodedVersions = undefined;
+      await elapse(30_000);
+      const keys = new Set(versionRequests().map((call) => (call.body as CreateRevisionInput).idempotencyKey));
+      expect(keys.size).toBe(1);
+      expect(versions).toEqual([{ name: 'Kept', content: 'a version' }]);
+      expect(editor.result.current.versions).toEqual({ waiting: [], held: [] });
+    },
+  );
 
   it('reads a version queued in an entry created after the reader mounted', async () => {
     const reader = renderHook(() => useQueuedVersions('doc'), { wrapper });

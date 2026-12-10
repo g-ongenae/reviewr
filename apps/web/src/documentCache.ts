@@ -1,6 +1,7 @@
 import type { Document, DocumentDraft } from '@reviewr/shared';
+import { isDocumentNotFound } from '@reviewr/shared';
 import type { QueryClient } from '@tanstack/react-query';
-import { api, isNotFound, queryKeys } from './api';
+import { api, queryKeys } from './api';
 
 /**
  * One rule for every write of a document to the query cache (a read's answer, a saved draft, a version, a merge, a
@@ -95,7 +96,7 @@ export const seeDraft = (queryClient: QueryClient, id: string, draft: DocumentDr
   if (record !== undefined && newerDraft(draft, record.draft)) record.draft = draft;
 };
 
-/** The document is gone (a read answered 404, or this tab deleted it): its record goes. */
+/** The document is gone (a read got the API's 404, or this tab deleted it): its record goes. */
 export const forgetDocumentSeen = (queryClient: QueryClient, id: string) => {
   seenOf(queryClient).newest.delete(id);
 };
@@ -126,7 +127,7 @@ export const cacheRename = (queryClient: QueryClient, saved: Document) => {
 /**
  * Reads the document: the server's answer, settled on the newest draft and head seen, and with the title of a rename
  * of that incarnation confirmed after the read started. The query function of a document, and every other read of
- * one. A 404 drops the record.
+ * one. The API's 404 drops the record; a 404 without its code (a proxy) says nothing of the document.
  */
 export const readDocument = async (queryClient: QueryClient, id: string): Promise<Document> => {
   const seen = seenOf(queryClient);
@@ -135,7 +136,7 @@ export const readDocument = async (queryClient: QueryClient, id: string): Promis
   try {
     answer = await api.getDocument(id);
   } catch (error) {
-    if (isNotFound(error)) forgetDocumentSeen(queryClient, id);
+    if (isDocumentNotFound(error)) forgetDocumentSeen(queryClient, id);
     throw error;
   }
   const document = settle(queryClient, answer);

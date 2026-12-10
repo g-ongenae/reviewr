@@ -1,8 +1,9 @@
 import type { Document } from '@reviewr/shared';
+import { isDocumentNotFound } from '@reviewr/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { useEffect, useEffectEvent, useReducer, useState } from 'react';
-import { inlineError, isNotFound, queryKeys } from '../api';
+import { inlineFailure, queryKeys } from '../api';
 import {
   blankDocument,
   entryOf,
@@ -52,7 +53,8 @@ export const DocumentView = ({
     queryKey: queryKeys.document(id),
     queryFn: () => readDocument(queryClient, id),
     enabled: id.length > 0 && (blankPage === undefined || isCreated(queryClient, id)),
-    retry: (failureCount, error) => !isNotFound(error) && failureCount < 3,
+    // Only the API's 404 says the document is gone; any other failure, an uncoded 404 included, is retried.
+    retry: (failureCount, error) => !isDocumentNotFound(error) && failureCount < 3,
   });
   // Its creation puts the document in the cache: reading `data` here renders the page again then.
   const uncreated = blankPage !== undefined && document.data === undefined && !isCreated(queryClient, id);
@@ -89,8 +91,8 @@ export const DocumentView = ({
           <div className="held-texts">
             <p>
               This device kept {waiting.length === 1 ? 'a text' : 'texts'} of yours for this document that the server
-              does not have yet. {waiting.length === 1 ? 'It is' : 'They are'} saved once the server is back; until
-              then, copy what you need.
+              may not have. {waiting.length === 1 ? 'It is' : 'They are'} checked against the server’s text once it can
+              be read; until then, copy what you need.
             </p>
             {waiting.map((text) => (
               <HeldText key={text} label={keptCopyLabel} text={text} />
@@ -105,7 +107,7 @@ export const DocumentView = ({
   // unreachable): only a read that finds the document says otherwise. Until then, the texts this tab holds for it
   // stay reachable.
   const entry = id ? entryOf(queryClient, id) : undefined;
-  if (!id || (document.isError && isNotFound(document.error)) || entry?.deleted === true) {
+  if (!id || (document.isError && isDocumentNotFound(document.error)) || entry?.deleted === true) {
     const notFound = (
       <div className="not-found-page">
         {toolbarStart && <div className="not-found-toolbar">{toolbarStart}</div>}
@@ -136,15 +138,23 @@ export const DocumentView = ({
   }
 
   if (document.isPending) return loading;
-  if (document.isError) {
-    const message = inlineError(document.error);
+  // A read again that failed (the server unreachable, an uncoded 404) keeps the editor open on the document last read:
+  // unmounting it would drop what lives only in it (a title not saved yet, a hand edit in the merge view).
+  if (document.data === undefined) {
+    // An uncoded 404 (a proxy, an unknown route) is not the API saying anything of the document.
+    const message = inlineFailure(document.error);
     return (
       <div className="padded">
         {toolbarStart}
         {message === undefined ? (
           <p className="muted">This document will open as soon as the server is back.</p>
         ) : (
-          <p className="error">Could not load this document: {message}</p>
+          <>
+            <p className="error">Could not load this document: {message}</p>
+            <button type="button" onClick={() => void document.refetch()}>
+              Try again
+            </button>
+          </>
         )}
         {/* The versions this tab's queue has for it stay reachable while the editor cannot open. */}
         <HeldVersions id={id} />

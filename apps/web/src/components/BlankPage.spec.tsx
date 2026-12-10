@@ -31,6 +31,14 @@ const reply = (status: number, body?: unknown) =>
   }) as unknown as Response;
 
 const error = (status: number, message: string) => reply(status, { statusCode: status, message });
+/** The API's answer for a document that does not exist or was deleted: a 404, or the 410 of a creation sent again. */
+const missing = (status: 404 | 410, message: string) =>
+  reply(status, {
+    statusCode: status,
+    error: status === 404 ? 'Not Found' : 'Gone',
+    code: 'document_not_found',
+    message,
+  });
 
 /** The server's documents, and the creations it recorded (id → body), kept after a document is deleted. */
 let db: Map<string, Document>;
@@ -58,7 +66,7 @@ const fakeApi = ({ method, path, body }: Call): Response => {
     if (recorded !== undefined) {
       if (recorded !== key) return error(422, `Document ${id} was already created with another body`);
       const existing = db.get(id);
-      return existing === undefined ? error(410, `Document ${id} was deleted`) : reply(201, existing);
+      return existing === undefined ? missing(410, `Document ${id} was deleted`) : reply(201, existing);
     }
     creations.set(id, key);
     const now = new Date().toISOString();
@@ -77,7 +85,7 @@ const fakeApi = ({ method, path, body }: Call): Response => {
 
   const [, , id, sub] = path.split('/');
   const document = id === undefined ? undefined : db.get(id);
-  if (document?.draft === undefined) return error(404, 'Not found');
+  if (document?.draft === undefined) return missing(404, `Document ${id} not found`);
   const { draft } = document;
   if (method === 'GET' && sub === undefined) return reply(200, document);
   if (method === 'PUT' && sub === 'draft') {
@@ -487,16 +495,91 @@ describe('The blank page', () => {
     expect(status()).toBe('Not saved · retrying');
   });
 
+  it.each([404, 410])(
+    'sends the same creation again after a %i without the API’s code, and never says the page was deleted',
+    async (code) => {
+      start();
+      await elapse();
+      // A proxy or an unknown route: it says nothing of what the server stored under the id.
+      intercept = (call) => (call.path === '/documents' && call.method === 'POST' ? error(code, 'x') : undefined);
+      type('Le phare est éteint.');
+      await elapse(1000);
+      expect(status()).toBe('Not saved · retrying');
+      type('Le phare est éteint. Il pleut.');
+      await elapse(5000);
+      expect(creates().length).toBeGreaterThan(1);
+      expect(document.body.textContent).not.toMatch(/deleted|not found|refused/i);
+      expect(textarea().value).toBe('Le phare est éteint. Il pleut.');
+      expect(unload().defaultPrevented).toBe(true);
+
+      intercept = () => undefined;
+      await elapse(60_000);
+      // One id and one body, decided by the first text sent; the text typed since goes as a draft.
+      const bodies = new Set(creates().map((call) => JSON.stringify(call.body)));
+      const { id } = only([...bodies].map((body) => JSON.parse(body) as CreateDraftDocumentInput));
+      expect(db.get(id)?.draft?.content).toBe('Le phare est éteint. Il pleut.');
+      expect(window.location.hash).toBe(`#/documents/${id}`);
+      expect(unload().defaultPrevented).toBe(false);
+    },
+  );
+
+  it('sends the same creation again when the read after a 422 answers a 404 without the API’s code', async () => {
+    start();
+    await elapse();
+    // Another text of this page created the document first (two tabs without Web Locks): the id holds another body.
+    let proxied = true;
+    intercept = (call) => {
+      if (call.path === '/documents' && call.method === 'POST') {
+        const { id } = call.body as CreateDraftDocumentInput;
+        if (id !== undefined && !db.has(id)) {
+          const now = '2026-11-02T10:00:00.000Z';
+          db.set(id, {
+            id,
+            title: null,
+            revision: 0,
+            content: '',
+            createdAt: now,
+            updatedAt: now,
+            draft: { content: 'Un autre texte.', draftVersion: 1, baseRevision: null },
+          });
+          creations.set(id, JSON.stringify([null, 'Un autre texte.', true]));
+        }
+        return undefined;
+      }
+      // A proxy answers the read that follows the 422.
+      return proxied && call.method === 'GET' && call.path.startsWith('/documents/') ? error(404, 'x') : undefined;
+    };
+    type('Le phare est éteint.');
+    await elapse(1000);
+    expect(status()).toBe('Not saved · retrying');
+    expect(screen.queryByRole('heading', { name: 'This document was deleted elsewhere' })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/deleted|not found|refused/i);
+
+    proxied = false;
+    await elapse(60_000);
+    // One creation, sent again as it was; the page then joins the document its id holds, with its own text kept.
+    const { id } = only(
+      [...new Set(creates().map((call) => JSON.stringify(call.body)))].map(
+        (body) => JSON.parse(body) as CreateDraftDocumentInput,
+      ),
+    );
+    expect(creates().length).toBeGreaterThan(1);
+    expect(window.location.hash).toBe(`#/documents/${id}`);
+    expect(textarea().value).toBe('Le phare est éteint.');
+    expect(screen.getByRole('alert').textContent).toContain('This text was also changed on another device.');
+    expect(db.get(id)?.draft?.content).toBe('Un autre texte.');
+  });
+
   it.each([
-    [410, 'Document was deleted'],
-    [422, 'Document was already created with another body'],
+    [410, () => missing(410, 'Document was deleted')],
+    [422, () => error(422, 'Document was already created with another body')],
   ])(
     'shows the text and title of a page refused with %i as a document deleted elsewhere, and creates nothing',
-    async (code, message) => {
+    async (_code, refusal) => {
       start();
       await elapse();
       // The document cannot be read either: for a 422, that says it was deleted since.
-      intercept = (call) => (call.path === '/documents' && call.method === 'POST' ? error(code, message) : undefined);
+      intercept = (call) => (call.path === '/documents' && call.method === 'POST' ? refusal() : undefined);
       fireEvent.change(titleField(), { target: { value: 'Le phare' } });
       type('Le phare est éteint.');
       await elapse(60_000);

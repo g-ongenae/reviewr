@@ -2,7 +2,7 @@ import type { CreateDraftDocumentInput, Document } from '@reviewr/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { useCallback, useRef, useState, useSyncExternalStore } from 'react';
-import { api, inlineError, queryKeys } from '../api';
+import { api, inlineFailure, queryKeys } from '../api';
 import type { Autosave, AutosaveState } from '../autosave/autosave';
 import {
   discardAutosave,
@@ -194,7 +194,7 @@ export const DeletedDocument = ({
     discardAutosave(queryClient, id, [...shownIds]);
     onDiscarded();
   };
-  const error = inlineError(create.error);
+  const error = inlineFailure(create.error);
 
   return (
     <div className="deleted-document">

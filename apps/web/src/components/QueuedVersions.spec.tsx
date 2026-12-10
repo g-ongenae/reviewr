@@ -53,7 +53,13 @@ const fakeApi = (method: string, path: string, body: unknown): Response => {
   }
   const [, , id, sub] = path.split('/');
   const document = id === undefined ? undefined : db.get(id);
-  if (document?.draft === undefined) return reply(404, { statusCode: 404, message: 'Not found' });
+  if (document?.draft === undefined)
+    return reply(404, {
+      statusCode: 404,
+      error: 'Not Found',
+      code: 'document_not_found',
+      message: 'Document not found',
+    });
   const { draft } = document;
   if (method === 'GET' && sub === undefined) return reply(200, document);
   if (method === 'PUT' && sub === 'draft') {
