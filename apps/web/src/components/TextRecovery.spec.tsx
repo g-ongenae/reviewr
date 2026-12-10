@@ -500,8 +500,9 @@ describe('a document deleted elsewhere', () => {
       },
     );
 
-    // A version is queued: answered after a read found the document gone, it is held as gone with it (a 404 without
-    // the API's code is read as a deletion until the web reads 404s by their code, in a pull request of its own).
+    // Only the draft save: a version answered after a read found the document gone is held as gone with it, and listed,
+    // never lost. Only a 404 carrying the API's code (as `notFound()` does) can cause it, a wrong answer from the server
+    // for example.
     it.each(lateSuccesses.slice(0, 1))(
       'after a wrong 404, $request answering does not undo it, and the next read does',
       async ({ start }) => {
