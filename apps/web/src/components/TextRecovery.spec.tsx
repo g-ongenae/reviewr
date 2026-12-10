@@ -414,10 +414,14 @@ describe('a document deleted elsewhere', () => {
       await elapse();
     };
 
-    /** Requests the server answers with a success that arrives late: the text was typed and saved before. */
+    /**
+     * Requests the server answers with a success that arrives late: the text was typed and saved before. `listed` is
+     * what the recovery page lists once the deletion is read: a version saved goes through the queue, which lists it.
+     */
     const lateSuccesses = [
       {
         request: 'a draft save',
+        listed: [['Your text', typed]],
         start: async () => {
           delay = savesDraft;
           type(typed);
@@ -426,6 +430,10 @@ describe('a document deleted elsewhere', () => {
       },
       {
         request: 'a version save',
+        listed: [
+          ['Your text', typed],
+          ['Unnamed version', typed],
+        ],
         start: async () => {
           type(typed);
           await elapse(1000);
@@ -436,6 +444,7 @@ describe('a document deleted elsewhere', () => {
       },
       {
         request: 'a read',
+        listed: [['Your text', typed]],
         start: async () => {
           type(typed);
           await elapse(1000);
@@ -446,11 +455,11 @@ describe('a document deleted elsewhere', () => {
     ];
 
     /** The text stays offered: the page warns on closing, and the machine survives leaving. */
-    const stillRecovered = async () => {
-      expect(listed()).toEqual([['Your text', typed]]);
+    const stillRecovered = async (texts = [['Your text', typed]]) => {
+      expect(listed()).toEqual(texts);
       expect(unload().defaultPrevented).toBe(true);
       await leaveAndComeBack();
-      expect(listed()).toEqual([['Your text', typed]]);
+      expect(listed()).toEqual(texts);
       expect(entryOf(queryClient, 'doc-1')).toBeDefined();
       expect(unload().defaultPrevented).toBe(true);
     };
@@ -475,20 +484,26 @@ describe('a document deleted elsewhere', () => {
       await stillRecovered();
     });
 
-    it.each(lateSuccesses)('keeps the deletion when $request answers after a newer 404', async ({ start }) => {
-      await open();
-      await start();
-      expect(held).toHaveLength(1);
-      db.delete('doc-1');
-      delay = () => false;
-      await refetch();
-      expect(listed()).toEqual([['Your text', typed]]);
+    it.each(lateSuccesses)(
+      'keeps the deletion when $request answers after a newer 404',
+      async ({ start, listed: texts }) => {
+        await open();
+        await start();
+        expect(held).toHaveLength(1);
+        db.delete('doc-1');
+        delay = () => false;
+        await refetch();
+        expect(listed()).toEqual(texts);
 
-      await answerAll();
-      await stillRecovered();
-    });
+        await answerAll();
+        await stillRecovered(texts);
+      },
+    );
 
-    it.each(lateSuccesses.slice(0, 2))(
+    // Only the draft save: a version answered after a read found the document gone is held as gone with it, and listed,
+    // never lost. Only a 404 carrying the API's code (as `notFound()` does) can cause it, a wrong answer from the server
+    // for example.
+    it.each(lateSuccesses.slice(0, 1))(
       'after a wrong 404, $request answering does not undo it, and the next read does',
       async ({ start }) => {
         await open();

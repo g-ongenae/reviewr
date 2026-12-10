@@ -54,8 +54,10 @@ export interface AutosaveOptions {
   /**
    * The queue of versions saved while the server is unreachable, and the document's head revision when the editor was
    * opened. The machine runs the queue as its own write, from its base and the head, before it saves the local text.
+   * `ready` says whether the queue may run (default: always): for a document not created yet, the local text is sent
+   * first, which creates it, and the versions wait until then.
    */
-  versions?: { queue: VersionQueue; head: number };
+  versions?: { queue: VersionQueue; head: number; ready?: () => boolean };
 }
 
 interface CommonState {
@@ -64,10 +66,11 @@ interface CommonState {
   /** The last draft the server confirmed: what the local text is based on. */
   base: Draft;
   /**
-   * With a queue only: the versions still waiting for the server, and the head revision the machine last knew of (a
-   * run that creates a version moves it). While a version waits, the status is never `saved`.
+   * With a queue only: the versions still waiting for the server, the head revision the machine last knew of (a run
+   * that creates a version moves it), and whether a run of the queue is in flight (it still is for a moment after its
+   * last version left the waiting ones). While a version waits, the status is never `saved`.
    */
-  versions?: { waiting: number; head: number };
+  versions?: { waiting: number; head: number; running: boolean };
 }
 
 /**
@@ -159,9 +162,13 @@ const globalTimers: Timers = {
   clearTimeout: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof globalThis.setTimeout>),
 };
 
+/** Whether two states say the same of the queue. */
+const sameVersions = (a: CommonState['versions'], b: CommonState['versions']): boolean =>
+  a?.waiting === b?.waiting && a?.head === b?.head && a?.running === b?.running;
+
 const sameState = (a: AutosaveState, b: AutosaveState): boolean => {
   if (a.status !== b.status || a.content !== b.content || a.base !== b.base) return false;
-  if (a.versions?.waiting !== b.versions?.waiting || a.versions?.head !== b.versions?.head) return false;
+  if (!sameVersions(a.versions, b.versions)) return false;
   if (a.status === 'retrying' && b.status === 'retrying') return a.error === b.error && a.attempt === b.attempt;
   if (a.status === 'conflict' && b.status === 'conflict') return a.server === b.server;
   if (a.status === 'rejected' && b.status === 'rejected') return a.error === b.error && a.permanent === b.permanent;
@@ -220,16 +227,24 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
   const needsSave = () => uncertain || content !== base.content || waiting() > 0;
   /**
    * Whether the next write is a run of the queue: versions wait, the machine is not stopped, and no draft save of its
-   * own is unknown (the queue would take that text for another device's: the draft save goes first and settles it).
+   * own is unknown (the queue would take that text for another device's: the draft save goes first and settles it), and
+   * the queue may run (`ready`).
    */
   const runsVersions = () =>
-    waiting() > 0 && !inFlight && server === undefined && !uncertain && refusal?.permanent !== true;
+    waiting() > 0 &&
+    !inFlight &&
+    server === undefined &&
+    !uncertain &&
+    refusal?.permanent !== true &&
+    (options.versions?.ready?.() ?? true);
   /** A run of the queue is in flight: a refusal of the local text does not govern it. */
   let running = false;
 
   const computeState = (): AutosaveState => {
     const common: CommonState =
-      queue === undefined ? { content, base } : { content, base, versions: { waiting: waiting(), head } };
+      queue === undefined
+        ? { content, base }
+        : { content, base, versions: { waiting: waiting(), head, running: inFlight && running } };
     if (rejected && refusal !== undefined) {
       return { ...common, status: 'rejected', error: refusal.error, permanent: refusal.permanent };
     }
@@ -359,6 +374,9 @@ export const createAutosave = (options: AutosaveOptions): Autosave => {
       clearTimer();
       rejected = true;
       settleFlushes('rejected', true);
+    } else if (!run && !uncertain && content === base.content) {
+      // Only versions wait, and the queue may not run yet (`ready`): nothing to send until then.
+      clearTimer();
     } else if (mode === 'now') {
       clearTimer();
       inFlight = true;

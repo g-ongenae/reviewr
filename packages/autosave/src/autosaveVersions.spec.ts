@@ -180,8 +180,59 @@ describe('createAutosave with a version queue', () => {
       status: 'saved',
       content: 'Three',
       base: { content: 'Three', draftVersion: 4 },
-      versions: { waiting: 0, head: 3 },
+      versions: { waiting: 0, head: 3, running: false },
     });
+  });
+
+  it('says that a run is in flight until it ends, also after its last version left the waiting ones', async () => {
+    autosave.edit('One');
+    expect(await autosave.flush()).toBe('saved');
+    queue.enqueue('One');
+    void autosave.flush();
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'saving', versions: { waiting: 1, running: true } });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Every state between the click and the end of the run is a run in flight; no draft save of its own was sent.
+    const run = states.slice(states.findIndex((state) => state.versions?.running === true));
+    const end = run.findIndex((state) => state.versions?.running !== true);
+    expect(run.slice(0, end).every((state) => state.status === 'saving')).toBe(true);
+    expect(run.slice(0, end).some((state) => state.versions?.waiting === 0)).toBe(true);
+    expect(run[end]).toMatchObject({ status: 'saved', versions: { waiting: 0, head: 2, running: false } });
+  });
+
+  it('runs the queue only once it is ready: the local text goes first, and nothing is sent while only versions wait', async () => {
+    autosave.dispose();
+    let ready = false;
+    const sent: string[] = [];
+    autosave = createAutosave({
+      base: { content: 'Once', draftVersion: 1 },
+      save: async (draft) => {
+        sent.push(`draft ${draft.content}`);
+        const result = await api.saveDraft(draft);
+        // The first save creates the document: the queue may run from then on.
+        ready = true;
+        return result;
+      },
+      debounceMs: 500,
+      versions: { queue, head: 1, ready: () => ready },
+    });
+    states = [autosave.getSnapshot()];
+    autosave.subscribe(() => states.push(autosave.getSnapshot()));
+
+    // Only a version waits, the text is the base: nothing is sent, however long.
+    queue.enqueue('Once', 'unchanged');
+    void autosave.flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(api.server.sent).toEqual([]);
+    expect(autosave.getSnapshot()).toMatchObject({ status: 'unsaved', versions: { waiting: 1, running: false } });
+
+    // A text to save: it goes first, then the queue runs.
+    autosave.edit('One');
+    queue.enqueue('One', 'first');
+    expect(await autosave.flush()).toBe('saved');
+    expect(sent).toEqual(['draft One']);
+    expect(texts()).toEqual(['Once', 'One']);
+    expect(api.server.revisions.at(-1)).toEqual({ text: 'One', name: 'first' });
   });
 
   it('runs a version queued with no text change since the last save', async () => {

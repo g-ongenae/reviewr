@@ -161,7 +161,7 @@ const start = () =>
   );
 
 const textarea = () => {
-  const field = document.querySelector('textarea');
+  const field = document.querySelector<HTMLTextAreaElement>('textarea.content-input');
   if (field === null) throw new Error('No text field');
   return field;
 };
@@ -429,6 +429,99 @@ describe('The blank page', () => {
     expect(idempotencyKey).toBeTypeOf('string');
     expect(db.get(id)).toMatchObject({ revision: 1, content: 'Il était une fois.' });
     expect(status()).toBe('Saved · revision 1');
+  });
+
+  it('creates the page, then the version of the text at the click, with its name, typed text left out', async () => {
+    start();
+    await elapse();
+    hold = (call) => call.path === '/documents' && call.method === 'POST';
+    type('Il était une fois.');
+    fireEvent.click(screen.getByRole('button', { name: 'Name this version' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Version name' }), { target: { value: 'Début' } });
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Version name' }));
+    await elapse();
+    expect(status()).toBe('Saving version…');
+    expect(screen.getByRole('button', { name: 'Save version' })).toHaveProperty('disabled', true);
+    type('Il était une fois. Puis la suite.');
+
+    await releaseHeld();
+    await elapse(1000);
+    const { id } = only(creates()).body as CreateDraftDocumentInput;
+    const version = only(calls.filter((call) => call.path === `/documents/${id}/revisions` && call.method === 'POST'));
+    expect((version.body as CreateRevisionInput).name).toBe('Début');
+    expect(db.get(id)).toMatchObject({
+      revision: 1,
+      content: 'Il était une fois.',
+      draft: { content: 'Il était une fois. Puis la suite.' },
+    });
+    expect(textarea().value).toBe('Il était une fois. Puis la suite.');
+    expect(status()).toBe('Draft saved · changed since revision 1');
+  });
+
+  it('queues the version while the page cannot be created, and creates both once the server is back, without a click', async () => {
+    start();
+    await elapse();
+    intercept = () => reply(503);
+    type('La mer monte.');
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+    await elapse();
+    expect(status()).toBe('Not saved · retrying · 1 version waiting for the server');
+    expect(screen.queryByText(/Version not saved/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Save version' })).toHaveProperty('disabled', true);
+    expect(unload().defaultPrevented).toBe(true);
+
+    intercept = () => undefined;
+    await elapse(60_000);
+    const { id } = only(creates().slice(-1)).body as CreateDraftDocumentInput;
+    expect(db.get(id)).toMatchObject({ revision: 1, content: 'La mer monte.' });
+    expect(status()).toBe('Saved · revision 1');
+    expect(unload().defaultPrevented).toBe(false);
+  });
+
+  it('keeps the text at the click as the version when the creation carried an earlier text and a later save fails', async () => {
+    start();
+    await elapse();
+    hold = (call) => call.path === '/documents' && call.method === 'POST';
+    type('A.');
+    await elapse(1000);
+    // The creation of "A." is out; the writer types, saves a named version, and types again.
+    type('A. B.');
+    fireEvent.click(screen.getByRole('button', { name: 'Name this version' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Version name' }), { target: { value: 'Bé' } });
+    fireEvent.submit(screen.getByRole('textbox', { name: 'Version name' }));
+    type('A. B. C.');
+    // The creation succeeds, and the next draft write fails once.
+    let failures = 1;
+    intercept = (call) => (call.method === 'PUT' && failures-- > 0 ? reply(503) : undefined);
+    await releaseHeld();
+    await elapse(60_000);
+
+    const { id } = only(creates()).body as CreateDraftDocumentInput;
+    const version = only(calls.filter((call) => call.path === `/documents/${id}/revisions` && call.method === 'POST'));
+    expect((version.body as CreateRevisionInput).name).toBe('Bé');
+    expect(db.get(id)).toMatchObject({ revision: 1, content: 'A. B.', draft: { content: 'A. B. C.' } });
+    expect(textarea().value).toBe('A. B. C.');
+    expect(status()).toBe('Draft saved · changed since revision 1');
+  });
+
+  it('creates the version of a page left during its creation', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    start();
+    await elapse();
+    hold = (call) => call.path === '/documents' && call.method === 'POST';
+    type('Une lettre à la mer.');
+    fireEvent.click(screen.getByRole('button', { name: 'Save version' }));
+    await elapse();
+    fireEvent.click(screen.getByRole('button', { name: /Le gardien du phare/ }));
+    await elapse();
+    expect(window.location.hash).toBe('#/documents/doc-1');
+    expect(unload().defaultPrevented).toBe(true);
+
+    await releaseHeld();
+    await elapse(1000);
+    const { id } = only(creates()).body as CreateDraftDocumentInput;
+    expect(db.get(id)).toMatchObject({ revision: 1, content: 'Une lettre à la mer.' });
+    expect(unload().defaultPrevented).toBe(false);
   });
 
   it('guards the text when leaving before or during the creation, and creates it in the background', async () => {

@@ -819,6 +819,7 @@ describe('Editor autosave', () => {
     const requests = () => calls.map(({ method, path }) => `${method} ${path}`);
     const saveButton = () => screen.getByRole('button', { name: 'Save version' });
     const versions = () => revisions.map(({ name, content }) => [name, content]);
+    const versionPosts = () => calls.filter((call) => call.method === 'POST');
 
     it('saves the draft first, then makes the draft it confirmed a version, and later edits save on the same counter', async () => {
       open();
@@ -880,7 +881,7 @@ describe('Editor autosave', () => {
       expect(versions()).toEqual([['Draft two', 'The end.']]);
     });
 
-    it('Ctrl+S creates no version when the draft cannot be saved', async () => {
+    it('Ctrl+S queues the version while the draft cannot be saved, and creates it once the server answers', async () => {
       open();
       intercept = (call) => (call.path.endsWith('/draft') ? reply(503) : undefined);
       type('The end.');
@@ -888,9 +889,17 @@ describe('Editor autosave', () => {
       await elapse();
 
       expect(calls.map((call) => call.path)).toEqual(['/documents/doc-1/draft']);
-      expect(status()).toBe('Not saved · retrying');
-    });
+      expect(status()).toBe('Not saved · retrying · 1 version waiting for the server');
+      expect(versions()).toEqual([]);
+      expect(unload().defaultPrevented).toBe(true);
 
+      // No other click: the autosave's retry creates it.
+      intercept = () => undefined;
+      await elapse(60_000);
+      expect(versions()).toEqual([[null, 'The end.']]);
+      expect(status()).toBe('Saved · revision 3');
+      expect(unload().defaultPrevented).toBe(false);
+    });
     it('keeps text typed while the version is being saved, and saves it as a draft, not in the version', async () => {
       open();
       type('The end.');
@@ -908,7 +917,7 @@ describe('Editor autosave', () => {
       expect(status()).toBe('Draft saved · changed since revision 3');
     });
 
-    it('makes no version of text typed after the click and saved along with it, and says so', async () => {
+    it('makes a version of the text at the click, not of text typed while a draft save was out', async () => {
       open();
       hold = (call) => call.path.endsWith('/draft');
       type('X');
@@ -918,17 +927,15 @@ describe('Editor autosave', () => {
       fireEvent.click(saveButton());
       type('B');
       await releaseHeld();
-      await elapse();
+      await elapse(1000);
 
-      expect(draftSaves().map((call) => (call.body as SaveDraftInput).content)).toEqual(['X', 'B']);
-      expect(calls.filter((call) => call.method === 'POST')).toEqual([]);
-      expect(versions()).toEqual([]);
+      expect(draftSaves().map((call) => (call.body as SaveDraftInput).content)).toEqual(['X', 'A', 'B']);
+      expect(versions()).toEqual([[null, 'A']]);
       expect(textarea().value).toBe('B');
       expect(server().draft?.content).toBe('B');
-      expect(screen.getByText(/The version was not saved: the text changed while it was being saved/)).toBeTruthy();
+      expect(status()).toBe('Draft saved · changed since revision 3');
       expect(unload().defaultPrevented).toBe(false);
     });
-
     it('a late answer does not put back an older title or draft', async () => {
       open();
       type('The end.');
@@ -941,11 +948,13 @@ describe('Editor autosave', () => {
       fireEvent.change(screen.getByPlaceholderText(/^Untitled/), { target: { value: 'Renamed' } });
       type('The end. Or is it?');
       await elapse(1000);
-      expect(server()).toMatchObject({ title: 'Renamed', draft: { content: 'The end. Or is it?' } });
+      // The draft waits for the version's answer: the machine sends one write at a time.
+      expect(server()).toMatchObject({ title: 'Renamed', draft: { content: 'The end.' } });
 
       delay = () => false;
       for (const answer of held.splice(0)) answer();
-      await elapse(100);
+      await elapse(1000);
+      expect(server().draft?.content).toBe('The end. Or is it?');
       const cached = queryClient.getQueryData<Document>(queryKeys.document('doc-1'));
       expect(cached).toMatchObject({ title: 'Renamed', revision: 3, content: 'The end.' });
       expect(cached?.draft).toEqual(server().draft);
@@ -1003,7 +1012,7 @@ describe('Editor autosave', () => {
       expect(unload().defaultPrevented).toBe(false);
     });
 
-    it('when the text typed meanwhile reaches the server first, makes no version of it, and says so', async () => {
+    it('saves the text typed while the version request is out only after its answer, and not in the version', async () => {
       open();
       type('The end.');
       hold = (call) => call.method === 'POST';
@@ -1011,20 +1020,39 @@ describe('Editor autosave', () => {
       await elapse();
       type('The end. Or is it?');
       await elapse(1000);
-      expect(server().draft?.content).toBe('The end. Or is it?');
+      // One write at a time: the draft is still the version's text.
+      expect(server().draft?.content).toBe('The end.');
+      expect(status()).toBe('Saving version…');
 
       await releaseHeld();
-      expect(versions()).toEqual([]);
+      await elapse(1000);
+      expect(versions()).toEqual([[null, 'The end.']]);
       expect(textarea().value).toBe('The end. Or is it?');
-      expect(status()).toBe('Draft saved · changed since revision 2');
-      expect(screen.getByText(/The version was not saved: the text changed while it was being saved/)).toBeTruthy();
+      expect(server().draft?.content).toBe('The end. Or is it?');
+      expect(status()).toBe('Draft saved · changed since revision 3');
       expect(unload().defaultPrevented).toBe(false);
-
-      fireEvent.click(saveButton());
-      await elapse();
-      expect(versions()).toEqual([[null, 'The end. Or is it?']]);
     });
 
+    it('keeps the text at the click while the server is unreachable, and the latest text as the draft once it is back', async () => {
+      open();
+      intercept = () => reply(503);
+      type('The end.');
+      fireEvent.click(saveButton());
+      await elapse();
+      type('The end. Or is it?');
+      await elapse(1000);
+      expect(status()).toBe('Not saved · retrying · 1 version waiting for the server');
+      // The text of the version waiting is shown on demand.
+      expect(screen.getByText('Show the version waiting for the server')).toBeTruthy();
+
+      intercept = () => undefined;
+      await elapse(60_000);
+      expect(versions()).toEqual([[null, 'The end.']]);
+      expect(textarea().value).toBe('The end. Or is it?');
+      expect(server().draft?.content).toBe('The end. Or is it?');
+      expect(status()).toBe('Draft saved · changed since revision 3');
+      expect(screen.queryByText('Show the version waiting for the server')).toBeNull();
+    });
     it('when another device moved the draft, shows the conflict, keeps the text, and makes no version', async () => {
       open();
       type('Mine.');
@@ -1056,7 +1084,7 @@ describe('Editor autosave', () => {
       calls = [];
       fireEvent.click(saveButton());
       await elapse();
-      expect(calls.map(versionBody)).toEqual([
+      expect(versionPosts().map(versionBody)).toEqual([
         { draftVersion: 4, baseRevision: 2 },
         { draftVersion: 4, baseRevision: 3 },
       ]);
@@ -1083,7 +1111,7 @@ describe('Editor autosave', () => {
       expect(screen.queryByText(/The version/)).toBeNull();
     });
 
-    it('after a failure, says the text is saved as a draft, and lets the writer try again', async () => {
+    it('after a failure, keeps the version waiting and creates it on the next try, without another click', async () => {
       open();
       intercept = (call) =>
         call.method === 'POST' ? reply(500, { statusCode: 500, message: 'Internal server error' }) : undefined;
@@ -1092,33 +1120,32 @@ describe('Editor autosave', () => {
       await elapse();
 
       expect(versions()).toEqual([]);
-      expect(status()).toBe('Draft saved · changed since revision 2');
-      expect(
-        screen.getByText(/The version could not be saved .*Your text is saved as a draft: try again\./),
-      ).toBeTruthy();
-      expect(unload().defaultPrevented).toBe(false);
+      expect(server().draft?.content).toBe('The end.');
+      expect(status()).toBe('Retrying · 1 version waiting for the server');
+      expect(screen.queryByText(/The version/)).toBeNull();
+      // The same text is already waiting: a second click would add nothing.
+      expect(saveButton()).toHaveProperty('disabled', true);
+      expect(unload().defaultPrevented).toBe(true);
 
       intercept = () => undefined;
-      fireEvent.click(saveButton());
-      await elapse();
+      await elapse(60_000);
       expect(versions()).toEqual([[null, 'The end.']]);
-      expect(screen.queryByText(/The version could not be saved/)).toBeNull();
+      expect(status()).toBe('Saved · revision 3');
+      expect(unload().defaultPrevented).toBe(false);
     });
-
-    it('with the server unreachable, leaves the error to the notification', async () => {
+    it('with the server unreachable, leaves the error to the notification and lists the version waiting', async () => {
       open();
       type('The end.');
       await elapse(1000);
-      intercept = (call) => (call.method === 'POST' ? reply(503) : undefined);
+      intercept = () => reply(503);
       fireEvent.click(saveButton());
       await elapse();
       expect(reachability.isUnreachable()).toBe(true);
       expect(screen.queryByRole('alert')).toBeNull();
-      expect(
-        screen.getByText('The version could not be saved. Your text is saved as a draft: try again.'),
-      ).toBeTruthy();
+      expect(screen.queryByText(/The version/)).toBeNull();
+      expect(status()).toBe('Retrying · 1 version waiting for the server');
+      expect(screen.getByText('Show the version waiting for the server')).toBeTruthy();
     });
-
     it('saves the first version of a document that has none', async () => {
       db.set('doc-1', {
         ...fresh('doc-1', 'Notes', ''),
@@ -1131,7 +1158,7 @@ describe('Editor autosave', () => {
 
       fireEvent.click(saveButton());
       await elapse();
-      expect(calls.map(versionBody)).toEqual([{ draftVersion: 1, baseRevision: null }]);
+      expect(versionPosts().map(versionBody)).toEqual([{ draftVersion: 1, baseRevision: null }]);
       expect(versions()).toEqual([[null, 'A first line.']]);
       expect(status()).toBe('Saved · revision 1');
     });

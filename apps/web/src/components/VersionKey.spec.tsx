@@ -102,7 +102,6 @@ const saveVersion = async (name?: string) => {
   }
   await elapse();
 };
-const notice = () => screen.queryByText(/version (could not be|was not) saved/i)?.textContent;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 beforeEach(() => {
@@ -142,60 +141,76 @@ afterEach(async () => {
   fetchMock.mockReset();
 });
 
+/** The toolbar's status. */
+const status = () => screen.getAllByRole('status')[0]?.textContent;
+/** Lets the autosave's backoff send the waiting version again. */
+const retry = () => elapse(60_000);
+
 describe('"Save version" sent again after a lost answer', () => {
-  it('is answered with the version already made, although the draft and the head moved since', async () => {
+  it('is sent again as it was, key included, and answered with the version already made', async () => {
     open();
     type('Mine.');
     loseNextAnswer = true;
     await saveVersion();
-    expect(notice()).toContain('The version could not be saved');
     expect(versions).toEqual([[null, 'Mine.']]);
+    // Its answer was lost: the version waits, as far as this tab knows.
+    expect(status()).toBe('Retrying · 1 version waiting for the server');
+
+    await retry();
+    // Nothing is created twice: it was the same request, with the same key.
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
+    expect(posts[0]?.idempotencyKey).toMatch(uuid);
+    expect(versions).toEqual([[null, 'Mine.']]);
+    expect(status()).toBe('Saved · revision 3');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('is answered with the version made, then shows the conflict, when another device wrote meanwhile', async () => {
+    open();
+    type('Mine.');
+    loseNextAnswer = true;
+    await saveVersion();
 
     // Another device then writes and saves a version of its own; this tab has not read it yet.
     versionElsewhere('Theirs.');
-    await saveVersion();
+    await retry();
 
-    // Nothing is created twice, and no conflict is shown: the version exists.
-    expect(screen.queryByRole('alert')).toBeNull();
-    expect(notice()).toBeUndefined();
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toEqual(posts[0]);
     expect(versions).toEqual([
       [null, 'Mine.'],
       [null, 'Theirs.'],
     ]);
-    // It was the same request, with the same key.
-    expect(posts).toHaveLength(2);
-    expect(posts[1]).toEqual(posts[0]);
-    expect(posts[0]?.idempotencyKey).toMatch(uuid);
-    // The answer is the document as it is now: its newer draft is read as any other, over no unsaved text.
-    expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Start writing…').value).toBe('Theirs.');
+    // The answer carries another device's draft: the local text stays, and is a conflict.
+    expect(screen.getByRole('alert').textContent).toContain('This text was also changed on another device.');
+    expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Start writing…').value).toBe('Mine.');
+    // The version was made: nothing is held.
+    expect(screen.queryByText(/not confirmed by the server/)).toBeNull();
   });
 
-  it('takes a new key once the request changed: another name, or more text', async () => {
+  it('takes a new key for another text, and for the same text once the first is answered', async () => {
     open();
     type('Mine.');
     loseNextAnswer = true;
     await saveVersion('Dawn');
-    await saveVersion('Dusk');
-    // The draft already is the head: the version made first keeps its name, and nothing else is created.
-    expect(posts[1]?.idempotencyKey).not.toBe(posts[0]?.idempotencyKey);
-    expect(versions).toEqual([['Dawn', 'Mine.']]);
-    expect(notice()).toBeUndefined();
-
-    loseNextAnswer = true;
     type('Mine. And more.');
-    await elapse(5_000);
     await saveVersion();
-    type('Mine. And more, again.');
-    await elapse(5_000);
-    await saveVersion();
-    // The last one met the head moved by the version whose answer was lost, and was retried on it: each had its key.
-    expect(posts.map((post) => post.baseRevision)).toEqual([2, 2, 3, 3, 4]);
-    expect(new Set(posts.map((post) => post.idempotencyKey)).size).toBe(posts.length);
+    await retry();
+
+    // The first is sent again as it was; the second, a request of its own, goes after it.
+    expect(posts.map((post) => [post.name ?? null, post.baseRevision])).toEqual([
+      ['Dawn', 2],
+      ['Dawn', 2],
+      [null, 3],
+    ]);
+    expect(posts[1]?.idempotencyKey).toBe(posts[0]?.idempotencyKey);
+    expect(posts[2]?.idempotencyKey).not.toBe(posts[0]?.idempotencyKey);
     expect(versions).toEqual([
       ['Dawn', 'Mine.'],
       [null, 'Mine. And more.'],
-      [null, 'Mine. And more, again.'],
     ]);
+    expect(status()).toBe('Saved · revision 4');
   });
 
   it('takes a new key on the new head after a stale revision: that was an answer', async () => {
@@ -208,7 +223,7 @@ describe('"Save version" sent again after a lost answer', () => {
     expect(posts.map((post) => post.baseRevision)).toEqual([2, 3]);
     expect(posts[1]?.idempotencyKey).not.toBe(posts[0]?.idempotencyKey);
     expect(versions).toEqual([[null, 'Mine.']]);
-    expect(notice()).toBeUndefined();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 
@@ -232,13 +247,10 @@ describe('"Save version" on a draft whose counter moved, with the same text', ()
     await saveVersion('Dawn');
 
     expect(versions).toEqual([['Dawn', 'Mine.']]);
-    expect(notice()).toBeUndefined();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByText('Saved · revision 3')).toBeTruthy();
-    // Sent again on the server's counter, with a key of its own: the 409 was an answer, which ended the first key.
-    expect(posts.map((post) => post.draftVersion)).toEqual([4, 5]);
-    expect(posts[1]?.idempotencyKey).toMatch(uuid);
-    expect(posts[1]?.idempotencyKey).not.toBe(posts[0]?.idempotencyKey);
+    // The draft save of the version's text answered the server's counter: the version is asked on it.
+    expect(posts.map((post) => post.draftVersion)).toEqual([5]);
 
     // The autosave goes on from the new counter: the next edit is saved without a conflict.
     type('Mine. More.');
@@ -247,24 +259,28 @@ describe('"Save version" on a draft whose counter moved, with the same text', ()
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('sends the retry on the new counter again as it was when its answer was lost', async () => {
+  it('sends the request again on the new counter, with a new key, when the counter moved after the draft save', async () => {
     open();
     await typeAndSave('Mine.');
-    draftElsewhere('Mine.');
+    beforePost = () => {
+      beforePost = undefined;
+      draftElsewhere('Mine.');
+    };
     // The retry on the server's counter is applied, but its answer is lost on the way back.
     loseNextAnswer = true;
     await saveVersion('Dawn');
-    expect(notice()).toContain('The version could not be saved');
     expect(versions).toEqual([['Dawn', 'Mine.']]);
+    expect(status()).toBe('Retrying · 1 version waiting for the server');
     expect(posts.map((post) => post.draftVersion)).toEqual([4, 5]);
+    expect(posts[1]?.idempotencyKey).not.toBe(posts[0]?.idempotencyKey);
 
-    await saveVersion('Dawn');
     // Exactly the request whose answer was lost: same counter, same key; the server answers the version it made.
+    await retry();
     expect(posts).toHaveLength(3);
     expect(posts[2]).toEqual(posts[1]);
     expect(versions).toEqual([['Dawn', 'Mine.']]);
-    expect(notice()).toBeUndefined();
     expect(screen.queryByRole('alert')).toBeNull();
+    expect(status()).toBe('Saved · revision 3');
   });
 
   it('saves it too when another device changed the text and came back to it', async () => {
@@ -278,7 +294,6 @@ describe('"Save version" on a draft whose counter moved, with the same text', ()
     await saveVersion();
 
     expect(versions).toEqual([[null, 'Mine.']]);
-    expect(notice()).toBeUndefined();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(posts.map((post) => post.draftVersion)).toEqual([4, 6]);
   });
@@ -286,7 +301,10 @@ describe('"Save version" on a draft whose counter moved, with the same text', ()
   it('goes on after a stale revision too: the head and the counter both moved', async () => {
     open();
     await typeAndSave('Mine.');
-    draftElsewhere('Mine.');
+    beforePost = () => {
+      beforePost = undefined;
+      draftElsewhere('Mine.');
+    };
     document = { ...document, revision: 3, content: 'Elsewhere.' };
     versions.push([null, 'Elsewhere.']);
     await saveVersion();
@@ -295,7 +313,7 @@ describe('"Save version" on a draft whose counter moved, with the same text', ()
       [null, 'Elsewhere.'],
       [null, 'Mine.'],
     ]);
-    expect(notice()).toBeUndefined();
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(posts.map((post) => [post.draftVersion, post.baseRevision])).toEqual([
       [4, 2],
       [5, 2],
@@ -304,33 +322,34 @@ describe('"Save version" on a draft whose counter moved, with the same text', ()
     expect(new Set(posts.map((post) => post.idempotencyKey)).size).toBe(3);
   });
 
-  it('is a conflict as before when the draft holds another text: no version is saved', async () => {
+  it('is a conflict as before when the draft holds another text: no version is saved, the version is held', async () => {
     open();
     await typeAndSave('Mine.');
     draftElsewhere('Theirs.');
     await saveVersion();
 
-    expect(posts).toHaveLength(1);
+    expect(posts).toHaveLength(0);
     expect(versions).toEqual([]);
-    // The conflict has its own banner, as before.
+    // The conflict has its own banner, as before; the version is listed with its reason.
     expect(screen.getByRole('alert').textContent).toContain('This text was also changed on another device.');
     expect(screen.getByText('Not saved · changed elsewhere')).toBeTruthy();
+    expect(screen.getByText(/The text was changed on another device before this version was confirmed/)).toBeTruthy();
     expect(screen.getByPlaceholderText<HTMLTextAreaElement>('Start writing…').value).toBe('Mine.');
   });
 
-  it('stops after three tries when the counter keeps moving, with the message of a moved text', async () => {
+  it('waits after three retries when the counter keeps moving, and is created once it stays, without another click', async () => {
     open();
     await typeAndSave('Mine.');
     beforePost = () => draftElsewhere('Mine.');
     await saveVersion();
 
-    expect(posts).toHaveLength(3);
+    expect(posts).toHaveLength(4);
     expect(versions).toEqual([]);
-    expect(notice()).toContain('the text changed while it was being saved');
-    // Nothing is lost: the text is the server's, and a second click saves it once the counter stays.
+    expect(status()).toBe('Retrying · 1 version waiting for the server');
+    // Nothing is lost: once the counter stays, the next try saves it.
     beforePost = undefined;
-    await saveVersion();
+    await retry();
     expect(versions).toEqual([[null, 'Mine.']]);
-    expect(notice()).toBeUndefined();
+    expect(status()).toBe('Saved · revision 3');
   });
 });
