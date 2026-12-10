@@ -2,7 +2,7 @@ import type { Document, Revision, RevisionSummary } from '@reviewr/shared';
 import { displayTitle, revisionNameMaxLength } from '@reviewr/shared';
 import { useIsMutating, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState } from 'react';
-import { api, inlineError, queryKeys } from '../api';
+import { api, inlineError, inlineFailure, queryKeys } from '../api';
 import type { NotRestored } from '../restore';
 import { formatDate } from '../format';
 import './RevisionHistory.css';
@@ -32,7 +32,8 @@ export const RevisionHistory = ({ document, onRestore, restoreDisabled = false, 
     staleTime: Infinity, // The text of a revision never changes; only its name does, set from here.
   });
 
-  const revisionsError = inlineError(revisions.error);
+  const revisionsError = inlineFailure(revisions.error);
+  // A missing revision is an uncoded 404 by design: it reads as the API says.
   const previewError = inlineError(preview.error);
 
   return (

@@ -9,7 +9,7 @@ import type { CreateRevisionInput, Document } from '@reviewr/shared';
 import { conflictOf } from '@reviewr/shared';
 import type { QueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { inlineError, queryKeys } from './api';
+import { inlineFailure, queryKeys } from './api';
 import type { Autosave, AutosaveState } from './autosave/autosave';
 import { cacheDocument, draftOf } from './autosave/useAutosave';
 import { sameTextMoved } from './versionRequest';
@@ -180,7 +180,7 @@ export const restoreMessage = (outcome: RestoreOutcome): string | undefined => {
       if (outcome.error === textMoved) {
         return 'Not restored: your text or title changed during the restore. It is kept as it is: restore again to replace it.';
       }
-      const detail = inlineError(outcome.error) ?? 'the server is unreachable';
+      const detail = inlineFailure(outcome.error) ?? 'the server is unreachable';
       return `Not restored: your current text could not be kept as a version first (${detail}). It is still in the editor.`;
     }
   }

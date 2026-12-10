@@ -526,27 +526,48 @@ describe('The blank page', () => {
   it('sends the same creation again when the read after a 422 answers a 404 without the API’s code', async () => {
     start();
     await elapse();
-    intercept = (call) =>
-      call.path === '/documents' && call.method === 'POST'
-        ? error(422, 'Document was already created with another body')
-        : call.method === 'GET' && call.path.startsWith('/documents/')
-          ? error(404, 'x')
-          : undefined;
+    // Another text of this page created the document first (two tabs without Web Locks): the id holds another body.
+    let proxied = true;
+    intercept = (call) => {
+      if (call.path === '/documents' && call.method === 'POST') {
+        const { id } = call.body as CreateDraftDocumentInput;
+        if (id !== undefined && !db.has(id)) {
+          const now = '2026-11-02T10:00:00.000Z';
+          db.set(id, {
+            id,
+            title: null,
+            revision: 0,
+            content: '',
+            createdAt: now,
+            updatedAt: now,
+            draft: { content: 'Un autre texte.', draftVersion: 1, baseRevision: null },
+          });
+          creations.set(id, JSON.stringify([null, 'Un autre texte.', true]));
+        }
+        return undefined;
+      }
+      // A proxy answers the read that follows the 422.
+      return proxied && call.method === 'GET' && call.path.startsWith('/documents/') ? error(404, 'x') : undefined;
+    };
     type('Le phare est éteint.');
     await elapse(1000);
     expect(status()).toBe('Not saved · retrying');
     expect(screen.queryByRole('heading', { name: 'This document was deleted elsewhere' })).toBeNull();
     expect(document.body.textContent).not.toMatch(/deleted|not found|refused/i);
 
-    intercept = () => undefined;
+    proxied = false;
     await elapse(60_000);
+    // One creation, sent again as it was; the page then joins the document its id holds, with its own text kept.
     const { id } = only(
       [...new Set(creates().map((call) => JSON.stringify(call.body)))].map(
         (body) => JSON.parse(body) as CreateDraftDocumentInput,
       ),
     );
-    expect(db.get(id)?.draft?.content).toBe('Le phare est éteint.');
+    expect(creates().length).toBeGreaterThan(1);
     expect(window.location.hash).toBe(`#/documents/${id}`);
+    expect(textarea().value).toBe('Le phare est éteint.');
+    expect(screen.getByRole('alert').textContent).toContain('This text was also changed on another device.');
+    expect(db.get(id)?.draft?.content).toBe('Un autre texte.');
   });
 
   it.each([
