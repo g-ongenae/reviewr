@@ -6,6 +6,8 @@
   "sortPackageJson": false,
   "ignorePatterns": [
     "pnpm-lock.yaml",
+    "apps/api/openapi.json",
+    "apps/api/asyncapi.json",
     "**/dist/",
     "**/.expo/",
     "**/android/",

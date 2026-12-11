@@ -13,6 +13,7 @@
     "test": "pnpm -r test",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
+    "api:specs": "pnpm --filter @reviewr/api api:specs",
     "db:up": "docker compose up -d postgres",
     "dev:api": "pnpm --filter @reviewr/api dev",
     "dev:web": "pnpm --filter @reviewr/web dev",

@@ -1,0 +1,1071 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Reviewr API",
+    "version": "0.0.0"
+  },
+  "paths": {
+    "/documents": {
+      "get": {
+        "summary": "GET /documents",
+        "operationId": "DocumentsController_list",
+        "tags": [
+          "Documents"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DocumentSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /documents: 201 with the document, also when the same creation (same `id` and body) is sent again.",
+        "operationId": "DocumentsController_create",
+        "tags": [
+          "Documents"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDocumentBodyDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The document created by this request was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The document ID is already in use for a different creation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/documents/{id}": {
+      "delete": {
+        "summary": "DELETE /documents/:id[?revision=&draftVersion=]: with what the client last saw, 409 `document_changed` if the\ndocument moved since. The precondition travels in the query: a DELETE body has no defined meaning in HTTP.",
+        "operationId": "DocumentsController_delete",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "required": false,
+            "description": "Head revision last seen; 0 for a document without a revision yet.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "draftVersion",
+            "in": "query",
+            "required": false,
+            "description": "`draftVersion` of the draft last seen.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The document changed since the client last saw it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "GET /documents/:id",
+        "operationId": "DocumentsController_get",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "PATCH /documents/:id: rename the document, without creating a revision.",
+        "operationId": "DocumentsController_rename",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameDocumentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "PUT /documents/:id",
+        "operationId": "DocumentsController_update",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDocumentDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Document"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The document changed since the revision the client sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/documents/{id}/draft": {
+      "put": {
+        "summary": "PUT /documents/:id/draft",
+        "operationId": "DocumentsController_saveDraft",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveDraftDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentDraft"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The draft changed since the version the client sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/documents/{id}/revisions": {
+      "get": {
+        "summary": "GET /documents/:id/revisions",
+        "operationId": "DocumentsController_listRevisions",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/RevisionSummary"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "POST /documents/:id/revisions: save the draft as a version. Answers 200 with the document, whether a\nrevision was created or the draft already was the head, so a retry gets the same answer as the first call.\nWith an `idempotencyKey`, also the revision saved (`savedRevision`), and the same request sent again answers it\nwhatever happened since; the key with another request is a 422.",
+        "operationId": "DocumentsController_createRevision",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRevisionDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedVersion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The draft or head revision changed since the version the client sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The idempotency key was already used for a different request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/documents/{id}/revisions/{revision}": {
+      "get": {
+        "summary": "GET /documents/:id/revisions/:revision",
+        "operationId": "DocumentsController_getRevision",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Revision"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document or revision does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "PATCH /documents/:id/revisions/:revision: set or clear the label of a saved version.",
+        "operationId": "DocumentsController_nameRevision",
+        "tags": [
+          "Documents"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NameRevisionDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevisionSummary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The document or revision does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "GET /health: checks the database is reachable.",
+        "operationId": "HealthController_check",
+        "tags": [
+          "Health"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ApiErrorBody": {
+        "type": "object",
+        "properties": {
+          "statusCode": {
+            "type": "number"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "statusCode",
+          "message"
+        ],
+        "description": "Error body returned by the API."
+      },
+      "CreateDocumentBodyDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CreateDocumentDto"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "description": "Client-generated document id: makes the creation safe to send again (see `CreateDraftDocumentInput`)."
+              },
+              "draftOnly": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ],
+                "description": "Create no revision, only a draft holding `content`. Only `true` is accepted: omit it to create a revision."
+              }
+            }
+          }
+        ],
+        "description": "Body of `POST /documents`. `id` and `draftOnly` are optional, since the builds already installed send neither;\nthey live here rather than in `CreateDocumentDto`, so that `PUT /documents/:id` keeps refusing them.\n\nOptional means absent: an explicit `null` is refused like any other wrong value (`@IsOptional()` would let\nit through, and a null id would reach the database)."
+      },
+      "CreateDocumentDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "description": "Null when the document is untitled: the title is absent, null, empty or blank. Older apps send\n`''` for an untitled document, so a blank title is stored as NULL rather than rejected."
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 1000000
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "description": "Title and content of `POST /documents`, also extended by the body of `PUT /documents/:id`."
+      },
+      "CreateRevisionDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "description": "Version label, trimmed. Null when the version is unnamed: the name is absent, null, empty or blank."
+          },
+          "draftVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "baseRevision": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Null or 0 for a document without a revision yet. Required: a body without it is a 400."
+          },
+          "idempotencyKey": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Makes the request safe to send again (see `CreateRevisionInput`). Optional means absent, as for the id of a\ncreation: an explicit null is refused, since the builds already installed send no key at all."
+          }
+        },
+        "required": [
+          "draftVersion",
+          "baseRevision"
+        ],
+        "description": "Body of `POST /documents/:id/revisions`."
+      },
+      "Document": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/DocumentSummary"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "content": {
+                "type": "string"
+              },
+              "draft": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/DocumentDraft"
+                  }
+                ],
+                "description": "Autosaved text of the document. The API always sends it; it is optional only so clients and\nfixtures written before drafts existed keep compiling."
+              }
+            },
+            "required": [
+              "content"
+            ]
+          }
+        ],
+        "description": "A document with its current content."
+      },
+      "DocumentDraft": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "draftVersion": {
+            "type": "number",
+            "description": "Incremented on every change of the draft; send it back with the next save to detect conflicts."
+          },
+          "baseRevision": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Revision the draft was started from; null when the document has no revision yet."
+          }
+        },
+        "required": [
+          "content",
+          "draftVersion",
+          "baseRevision"
+        ],
+        "description": "Autosaved text of a document, not yet a revision."
+      },
+      "DocumentSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "number",
+            "description": "Number of the latest revision (starts at 1, incremented on every content change). 0 when the document has\nno revision yet (created with `draftOnly`): its `content` is then empty and its text is in the draft."
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "revision",
+          "createdAt",
+          "updatedAt"
+        ],
+        "description": "Lightweight representation of a document, used in listings.\nDates are ISO 8601 strings."
+      },
+      "NameRevisionDto": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "description": "Version label, trimmed. Null, empty or blank removes it. The key is required."
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "description": "Body of `PATCH /documents/:id/revisions/:revision`."
+      },
+      "RenameDocumentDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200,
+            "description": "New title, kept as typed like on `POST /documents`. Null, empty or blank removes the title. The key is\nrequired: a body without it is a 400, never a silent \"untitled\"."
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "description": "Body of `PATCH /documents/:id`."
+      },
+      "Revision": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/RevisionSummary"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "content": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "content"
+            ]
+          }
+        ],
+        "description": "An immutable snapshot of a document, taken each time it is saved with changes."
+      },
+      "RevisionSummary": {
+        "type": "object",
+        "properties": {
+          "documentId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "number"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Version label given when the version was saved, separate from the title; null when unnamed."
+          },
+          "createdAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "documentId",
+          "revision",
+          "title",
+          "name",
+          "createdAt"
+        ],
+        "description": "Metadata of an immutable snapshot of a document."
+      },
+      "SaveDraftDto": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string",
+            "maxLength": 1000000
+          },
+          "draftVersion": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "content",
+          "draftVersion"
+        ],
+        "description": "Body of `PUT /documents/:id/draft`."
+      },
+      "SavedVersion": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Document"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "savedRevision": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "description": "Present only when the request carried an `idempotencyKey`. The number of the revision that holds the draft text\nof the request's `draftVersion`: it exists, although the head may have moved past it since. Null only when\nthere was nothing to save: an empty draft on a document without a revision (no revision is created then, and\nthe key is not recorded)."
+              }
+            }
+          }
+        ],
+        "description": "Answer of `POST /documents/:id/revisions`: the document as it is now (head and draft), and, when the request carried\nan `idempotencyKey`, the revision that holds the text it asked to save."
+      },
+      "UpdateDocumentDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CreateDocumentDto"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "baseRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "0 for a document without a revision yet: an installed build sends the `revision` it was given."
+              }
+            },
+            "required": [
+              "baseRevision"
+            ]
+          }
+        ],
+        "description": "Body of `PUT /documents/:id`."
+      }
+    }
+  }
+}
