@@ -31,8 +31,8 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git add -- apps/api/openapi.json apps/api/asyncapi.json
-          if git diff --cached --quiet -- apps/api/openapi.json apps/api/asyncapi.json; then
+          git add -- apps/api/openapi.yaml apps/api/asyncapi.yaml
+          if git diff --cached --quiet -- apps/api/openapi.yaml apps/api/asyncapi.yaml; then
             exit 0
           fi
           if [[ "$CAN_UPDATE" != 'true' ]]; then
@@ -41,7 +41,7 @@ jobs:
           fi
           git -c user.name='github-actions[bot]' \
             -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            commit -m 'Regenerate API specs' -- apps/api/openapi.json apps/api/asyncapi.json
+            commit -m 'Regenerate API specs' -- apps/api/openapi.yaml apps/api/asyncapi.yaml
           # Only update the branch if it still points at the commit we generated from.
           git push --force-with-lease="refs/heads/${HEAD_REF}:${HEAD_SHA}" origin "HEAD:refs/heads/${HEAD_REF}"
 

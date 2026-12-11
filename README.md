@@ -57,7 +57,7 @@ After changing `apps/api/src/database/schema.ts`, generate a migration with `pnp
 
 ## API specifications
 
-The [OpenAPI spec](apps/api/openapi.json) describes the HTTP API. The [AsyncAPI spec](apps/api/asyncapi.json) currently has no channels because the service has no message handlers or publishers. Anyone who can reach the API can access all documents.
+The [OpenAPI spec](apps/api/openapi.yaml) describes the HTTP API. The [AsyncAPI spec](apps/api/asyncapi.yaml) currently has no channels because the service has no message handlers or publishers. Anyone who can reach the API can access all documents.
 
 Run `pnpm api:specs` from the workspace root to regenerate both files from TypeScript with [nestoa](https://github.com/algoan/nestoa). This works without starting the API or PostgreSQL.
 
