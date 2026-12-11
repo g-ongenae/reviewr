@@ -233,6 +233,9 @@ importers:
       drizzle-kit:
         specifier: ^0.31.11
         version: 0.31.11
+      nestoa:
+        specifier: 0.3.0
+        version: 0.3.0
       typescript:
         specifier: ~6.0.3
         version: 6.0.3
@@ -427,6 +430,45 @@ packages:
     peerDependenciesMeta:
       typescript:
         optional: true
+
+  '@algoan/nestoa-darwin-arm64@0.3.0':
+    resolution: {integrity: sha512-Tg84GFtgAmErJcx3CREejM4hCHamTQka1on7eI5uxghpfB8D7kTg/5wrsMPAMQItgEvvVB+4fIIF2U06H196WA==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@algoan/nestoa-darwin-x64@0.3.0':
+    resolution: {integrity: sha512-OA4F9OmaIyXluqaYJtdDlAtNLtWLZZRQfKP7bzSD/6YvnF+U3LfCorAOo4iwULEWVusrZ6Aebf+OhaIWLWc9EA==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@algoan/nestoa-linux-arm64-gnu@0.3.0':
+    resolution: {integrity: sha512-5DmGYH/50ECenQ2NCuUrzyKUcWkSvDQo/yy3XiqxFwZFezoOx3CZ/t3JkhFnr9+xTi9bQqhAqEM7USc66caWDA==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@algoan/nestoa-linux-arm64-musl@0.3.0':
+    resolution: {integrity: sha512-OxGvuHBkqbfH084OD1weBBpz3rg0uY/46FG2cEMBmjO671PKuKPpxq9O3WXbs7KcCReUukMoIkcbhlwpx/DPIg==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@algoan/nestoa-linux-x64-gnu@0.3.0':
+    resolution: {integrity: sha512-sVEnnRjKhTBN5TAveY5DahCoxTaxJnUOK1ebh0zHz44mQuXbKqQqvDTLK8a8AYy1dW84rwf8uujCr186hCJ46g==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@algoan/nestoa-linux-x64-musl@0.3.0':
+    resolution: {integrity: sha512-ZjzosxhUJ7wTMBSHyrEOwa10ZcPvAy8N1BUdm7OROvRQrf4NDxF61vFT8xUB2A9AWmrxvHl9K+PwOM3v98PXkg==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@algoan/nestoa-win32-x64-msvc@0.3.0':
+    resolution: {integrity: sha512-rs+hhxhsbaKXlta6KmlwvljK/4J5rOQb6g9B0cNmJ00fbN6mVzWdJ/12noIXaKCtbaFfFcMcrsaiq6VUwLNE5A==}
+    cpu: [x64]
+    os: [win32]
 
   '@angular-devkit/core@22.2.3':
     resolution: {integrity: sha512-bi1oBjJeg1XCgRrBYSuJikaJV4sO/mcnyFE/0a1H646yHhQpVYoU/M2Vh69Qv8h+YoMfC7RuSxT4LZHaubhhLw==}
@@ -4217,6 +4259,11 @@ packages:
     resolution: {integrity: sha512-NMPBRMJgiQHjbd8phG3Vebdx4kZ1H121rbl5IkMqeOsahptB9BKo/d7oJ3zTXqTgagn2bWlNSXkh0QUGM31RYg==}
     engines: {node: '>=18'}
 
+  nestoa@0.3.0:
+    resolution: {integrity: sha512-3knfds49ERNLEqwr1Qz0+SDsfoldlO3q41qNDnGrzUrvePAiha0xDP5QsEPYmHutozCuuzvVKmNgDH2gwLpNQw==}
+    engines: {node: '>=18'}
+    hasBin: true
+
   node-emoji@2.2.0:
     resolution: {integrity: sha512-Z3lTE9pLaJF47NyMhd4ww1yFTAP8YhYI8SleJiHzM46Fgpm5cnNzSl9XfzFNqbaz+VlJrIj3fXQ4DeN1Rjm6cw==}
     engines: {node: '>=18'}
@@ -5307,6 +5354,27 @@ snapshots:
   2g@1.0.1(typescript@6.0.3):
     optionalDependencies:
       typescript: 6.0.3
+
+  '@algoan/nestoa-darwin-arm64@0.3.0':
+    optional: true
+
+  '@algoan/nestoa-darwin-x64@0.3.0':
+    optional: true
+
+  '@algoan/nestoa-linux-arm64-gnu@0.3.0':
+    optional: true
+
+  '@algoan/nestoa-linux-arm64-musl@0.3.0':
+    optional: true
+
+  '@algoan/nestoa-linux-x64-gnu@0.3.0':
+    optional: true
+
+  '@algoan/nestoa-linux-x64-musl@0.3.0':
+    optional: true
+
+  '@algoan/nestoa-win32-x64-msvc@0.3.0':
+    optional: true
 
   '@angular-devkit/core@22.2.3(chokidar@5.0.0)':
     dependencies:
@@ -9114,6 +9182,16 @@ snapshots:
   negotiator@1.1.0:
     dependencies:
       content-type: 2.1.0
+
+  nestoa@0.3.0:
+    optionalDependencies:
+      '@algoan/nestoa-darwin-arm64': 0.3.0
+      '@algoan/nestoa-darwin-x64': 0.3.0
+      '@algoan/nestoa-linux-arm64-gnu': 0.3.0
+      '@algoan/nestoa-linux-arm64-musl': 0.3.0
+      '@algoan/nestoa-linux-x64-gnu': 0.3.0
+      '@algoan/nestoa-linux-x64-musl': 0.3.0
+      '@algoan/nestoa-win32-x64-msvc': 0.3.0
 
   node-emoji@2.2.0:
     dependencies:

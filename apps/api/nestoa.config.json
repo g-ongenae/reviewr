@@ -1,0 +1,8 @@
+{
+  "tsconfig": "tsconfig.nestoa.json",
+  "output": "openapi.yaml",
+  "info": { "title": "Reviewr API", "version": "0.0.0" },
+  "asyncapi": { "output": "asyncapi.yaml" },
+  "errorResponses": { "auth": "none", "schema": "ApiErrorBody" },
+  "security": { "enabled": false }
+}

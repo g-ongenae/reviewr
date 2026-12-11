@@ -55,22 +55,13 @@ Saves use optimistic locking. `PUT` sends the `baseRevision` the edit started fr
 
 After changing `apps/api/src/database/schema.ts`, generate a migration with `pnpm --filter @reviewr/api db:generate`.
 
-## REST API
+## API specifications
 
-| Method   | Path                                 | Body                               | Response                           |
-| -------- | ------------------------------------ | ---------------------------------- | ---------------------------------- |
-| `GET`    | `/health`                            |                                    | `{ status: 'ok' }`                 |
-| `GET`    | `/documents`                         |                                    | `DocumentSummary[]`                |
-| `POST`   | `/documents`                         | `{ title, content }`               | `201 Document`                     |
-| `GET`    | `/documents/:id`                     |                                    | `Document`                         |
-| `PUT`    | `/documents/:id`                     | `{ title, content, baseRevision }` | `Document` / `409`                 |
-| `DELETE` | `/documents/:id`                     |                                    | `204`                              |
-| `GET`    | `/documents/:id/revisions`           |                                    | `RevisionSummary[]` (newest first) |
-| `GET`    | `/documents/:id/revisions/:revision` |                                    | `Revision`                         |
+The [OpenAPI spec](apps/api/openapi.yaml) describes the HTTP API. The [AsyncAPI spec](apps/api/asyncapi.yaml) currently has no channels because the service has no message handlers or publishers. Anyone who can reach the API can access all documents.
 
-The types are defined in `packages/shared/src/types.ts`. Titles are limited to 200 characters and content to 1,000,000.
+Run `pnpm api:specs` from the workspace root to regenerate both files from TypeScript with [nestoa](https://github.com/algoan/nestoa). This works without starting the API or PostgreSQL.
 
-There is no authentication yet: all documents are shared by everyone who can reach the API.
+CI regenerates both specs on every pull request. It commits changes to same-repository PR branches other than the default branch. For forks and PRs from the default branch, the check reports stale specs so the author can regenerate and commit them. GitHub may require approval to run CI after a bot commit.
 
 ## License
 

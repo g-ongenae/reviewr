@@ -2,13 +2,21 @@ packages:
   - apps/*
   - packages/*
 
-# Dependencies allowed to run install scripts (native binaries).
+# Install script settings for dependencies with native binaries.
 allowBuilds:
   '@swc/core': true
   esbuild: true
+  nestoa: false # The CLI resolves its platform binary from an optional dependency.
   unrs-resolver: true
 
 minimumReleaseAgeExclude:
+  - '@algoan/nestoa-darwin-arm64@0.3.0'
+  - '@algoan/nestoa-darwin-x64@0.3.0'
+  - '@algoan/nestoa-linux-arm64-gnu@0.3.0'
+  - '@algoan/nestoa-linux-arm64-musl@0.3.0'
+  - '@algoan/nestoa-linux-x64-gnu@0.3.0'
+  - '@algoan/nestoa-linux-x64-musl@0.3.0'
+  - '@algoan/nestoa-win32-x64-msvc@0.3.0'
   - '@expo/cli@58.1.17'
   - '@expo/config-plugins@58.0.11'
   - '@expo/config@58.0.9'
@@ -37,3 +45,4 @@ minimumReleaseAgeExclude:
   - expo-linking@58.0.15
   - expo-router@58.0.28
   - expo-sqlite@58.0.18
+  - nestoa@0.3.0

@@ -8,6 +8,43 @@ permissions:
   contents: read
 
 jobs:
+  api-specs:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter @reviewr/api --ignore-scripts
+      - name: Regenerate API specs
+        run: pnpm api:specs
+      - name: Save updated specs to the pull request
+        env:
+          CAN_UPDATE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.head_ref != github.event.repository.default_branch }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git add -- apps/api/openapi.yaml apps/api/asyncapi.yaml
+          if git diff --cached --quiet -- apps/api/openapi.yaml apps/api/asyncapi.yaml; then
+            exit 0
+          fi
+          if [[ "$CAN_UPDATE" != 'true' ]]; then
+            echo '::error::API specs are stale. Run pnpm api:specs and commit both generated files.'
+            exit 1
+          fi
+          git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Regenerate API specs' -- apps/api/openapi.yaml apps/api/asyncapi.yaml
+          # Only update the branch if it still points at the commit we generated from.
+          git push --force-with-lease="refs/heads/${HEAD_REF}:${HEAD_SHA}" origin "HEAD:refs/heads/${HEAD_REF}"
+
   checks:
     runs-on: ubuntu-latest
     services:

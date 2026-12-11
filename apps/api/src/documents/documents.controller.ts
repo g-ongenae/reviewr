@@ -50,6 +50,8 @@ export class DocumentsController {
 
   /**
    * POST /documents: 201 with the document, also when the same creation (same `id` and body) is sent again.
+   * @throws 410 The document created by this request was deleted.
+   * @throws 422 The document ID is already in use for a different creation.
    */
   @Post()
   public async create(@Body() body: CreateDocumentBodyDto): Promise<Document> {
@@ -58,6 +60,7 @@ export class DocumentsController {
 
   /**
    * GET /documents/:id
+   * @throws 404 The document does not exist.
    */
   @Get(':id')
   public async get(@Param('id', ParseUUIDPipe) id: string): Promise<Document> {
@@ -66,6 +69,8 @@ export class DocumentsController {
 
   /**
    * PUT /documents/:id
+   * @throws 404 The document does not exist.
+   * @throws 409 The document changed since the revision the client sent.
    */
   @Put(':id')
   public async update(@Param('id', ParseUUIDPipe) id: string, @Body() body: UpdateDocumentDto): Promise<Document> {
@@ -74,6 +79,7 @@ export class DocumentsController {
 
   /**
    * PATCH /documents/:id: rename the document, without creating a revision.
+   * @throws 404 The document does not exist.
    */
   @Patch(':id')
   public async rename(@Param('id', ParseUUIDPipe) id: string, @Body() body: RenameDocumentDto): Promise<Document> {
@@ -82,6 +88,8 @@ export class DocumentsController {
 
   /**
    * PUT /documents/:id/draft
+   * @throws 404 The document does not exist.
+   * @throws 409 The draft changed since the version the client sent.
    */
   @Put(':id/draft')
   public async saveDraft(@Param('id', ParseUUIDPipe) id: string, @Body() body: SaveDraftDto): Promise<DocumentDraft> {
@@ -91,6 +99,9 @@ export class DocumentsController {
   /**
    * DELETE /documents/:id[?revision=&draftVersion=]: with what the client last saw, 409 `document_changed` if the
    * document moved since. The precondition travels in the query: a DELETE body has no defined meaning in HTTP.
+   * @throws 400 Supply both precondition counters or omit both. Each counter must be in range.
+   * @throws 404 The document does not exist.
+   * @throws 409 The document changed since the client last saw it.
    */
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)
@@ -104,6 +115,7 @@ export class DocumentsController {
 
   /**
    * GET /documents/:id/revisions
+   * @throws 404 The document does not exist.
    */
   @Get(':id/revisions')
   public async listRevisions(@Param('id', ParseUUIDPipe) id: string): Promise<RevisionSummary[]> {
@@ -115,6 +127,9 @@ export class DocumentsController {
    * revision was created or the draft already was the head, so a retry gets the same answer as the first call.
    * With an `idempotencyKey`, also the revision saved (`savedRevision`), and the same request sent again answers it
    * whatever happened since; the key with another request is a 422.
+   * @throws 404 The document does not exist.
+   * @throws 409 The draft or head revision changed since the version the client sent.
+   * @throws 422 The idempotency key was already used for a different request.
    */
   @Post(':id/revisions')
   @HttpCode(HttpStatus.OK)
@@ -127,6 +142,7 @@ export class DocumentsController {
 
   /**
    * GET /documents/:id/revisions/:revision
+   * @throws 404 The document or revision does not exist.
    */
   @Get(':id/revisions/:revision')
   public async getRevision(
@@ -138,6 +154,7 @@ export class DocumentsController {
 
   /**
    * PATCH /documents/:id/revisions/:revision: set or clear the label of a saved version.
+   * @throws 404 The document or revision does not exist.
    */
   @Patch(':id/revisions/:revision')
   public async nameRevision(
