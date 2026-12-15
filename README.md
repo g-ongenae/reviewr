@@ -46,6 +46,8 @@ Oxlint and Oxfmt are pinned to versions that run on the development host's x86-6
 
 API tests are end-to-end: they run the real Nest app against an in-process PostgreSQL ([PGlite](https://pglite.dev)), so Docker isn't needed. `packages/shared` tests the HTTP client's error classification, and the web app tests its components in jsdom with `fetch` stubbed.
 
+Run `pnpm --filter @reviewr/reconcile test:mutation` after building the workspace to check which changes to the reconciliation model its tests catch. The HTML report is in `packages/reconcile/reports/mutation/mutation.html`. Run the **Mutation testing** workflow manually in GitHub Actions to get the same report as an artifact. The score is informational.
+
 ## Data model
 
 - `documents`: the current state (`title`, `content`, `revision` counter) so reads don't need a join.

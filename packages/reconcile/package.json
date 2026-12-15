@@ -21,7 +21,8 @@
     "dev": "tsc -p tsconfig.build.json --watch",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint --config ../../.oxlintrc.json src",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:mutation": "stryker run"
   },
   "dependencies": {
     "@reviewr/autosave": "workspace:*",
@@ -29,6 +30,8 @@
     "@reviewr/shared": "workspace:*"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "10.1.1",
+    "@stryker-mutator/vitest-runner": "10.1.1",
     "typescript": "~6.0.3",
     "vitest": "^4.1.12"
   }
