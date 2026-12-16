@@ -210,9 +210,15 @@ describe('reconciliation state', () => {
       expect(state.conflicts).toHaveLength(1);
       expect(state.conflicts[0]?.resolution).toBeUndefined();
       expect(state.orphans).toEqual(['renard', 'nappe bleue']);
+
+      state = recompute(state, chatBase, chatMine, `${oneConflict}\nIl fait nuit.`);
+      expect(state.orphans).toEqual(['renard', 'nappe bleue']);
+
       state = resolveConflict(state, 0, 'theirs');
+      state = dismissOrphan(state, 1);
+      expect(state.orphans).toEqual(['renard']);
       expect(resolvedText(state)).toBeUndefined();
-      expect(resolvedText(dismissOrphan(dismissOrphan(state, 1), 0))).toBe('Le lion rêve.');
+      expect(resolvedText(dismissOrphan(state, 0))).toBe('Le lion rêve.\nIl fait nuit.');
     });
   });
 

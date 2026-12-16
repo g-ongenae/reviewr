@@ -1,6 +1,8 @@
 node_modules/
 dist/
 coverage/
+/packages/reconcile/.stryker-tmp/
+/packages/reconcile/reports/mutation/
 *.tsbuildinfo
 .env
 .env.local

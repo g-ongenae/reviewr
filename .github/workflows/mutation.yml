@@ -1,0 +1,26 @@
+name: Mutation testing
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reconciliation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter '@reviewr/reconcile...'
+      - run: pnpm --filter '@reviewr/reconcile...' build
+      - run: pnpm --filter @reviewr/reconcile test:mutation
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: reconciliation-mutation-report
+          path: packages/reconcile/reports/mutation/mutation.html

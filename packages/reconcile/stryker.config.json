@@ -1,0 +1,9 @@
+{
+  "testRunner": "vitest",
+  "plugins": ["@stryker-mutator/vitest-runner"],
+  "mutate": ["src/reconcile.ts"],
+  "concurrency": 4,
+  "reporters": ["progress", "clear-text", "html"],
+  "clearTextReporter": { "reportTests": false, "reportMutants": false },
+  "thresholds": { "break": null }
+}
