@@ -19,7 +19,7 @@ pnpm workspace monorepo:
 
 ## Getting started
 
-Requirements: Node ≥ 24, pnpm, Docker (for PostgreSQL).
+Requirements: Node ≥ 26, pnpm, Docker (for PostgreSQL).
 
 ```bash
 pnpm install                     # also builds packages/shared

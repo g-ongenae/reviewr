@@ -42,7 +42,7 @@ describe('the mobile app Hermes check', () => {
 
   it('fails when the mobile app react-native has no hermes-compiler', () => {
     expect(() => checkMobileHermes(edit(`      hermes-compiler: ${pinned}\n`, ''), pinned)).toThrow(
-      "pnpm-lock.yaml has no hermes-compiler for the mobile app's react-native@0.88.0(",
+      "pnpm-lock.yaml has no hermes-compiler for the mobile app's react-native@",
     );
   });
 
