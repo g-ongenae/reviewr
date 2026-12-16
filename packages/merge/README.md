@@ -81,8 +81,8 @@ faked, unlike Vitest's; no machine or spec reads it. Vitest's 5 s timeout is not
 transform of the sources, not Metro's bundle of the built package: it covers the engine, not the app's bundler.
 
 The binaries: `hermes/hermes.env` holds the one definition of the version, used by both scripts and the CI cache key.
-React Native 0.88.0 uses Hermes `260318099.0.4` (its `hermes-compiler` dependency), from the tag
-`hermes-v260318099.0.4` of facebook/hermes. `run.mjs` follows `pnpm-lock.yaml` from the `apps/mobile` importer to its
+React Native 0.88.2 uses Hermes `260318099.0.5` (its `hermes-compiler` dependency), from the tag
+`hermes-v260318099.0.5` of facebook/hermes. `run.mjs` follows `pnpm-lock.yaml` from the `apps/mobile` importer to its
 resolved `react-native`, then to that snapshot's `hermes-compiler`, and fails if a link is missing or the version is
 not the pin (after a React Native upgrade), saying how to update it. `hermes/lockfile.mjs` reads the lockfile strictly
 (no YAML library is installed here) and fails on any YAML it does not recognise. That release publishes no standalone VM for Linux (npm

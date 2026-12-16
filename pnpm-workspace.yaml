@@ -2,6 +2,10 @@ packages:
   - apps/*
   - packages/*
 
+overrides:
+  # Match the Metro config required by the React Native version in Expo SDK 58.
+  'react-native-worklets>@react-native/metro-config': 0.88.2
+
 # Install script settings for dependencies with native binaries.
 allowBuilds:
   '@swc/core': true
@@ -46,3 +50,21 @@ minimumReleaseAgeExclude:
   - expo-router@58.0.28
   - expo-sqlite@58.0.18
   - nestoa@0.3.0
+  - '@nestjs/common@12.7.1'
+  - '@nestjs/core@12.7.1'
+  - '@nestjs/platform-fastify@12.7.1'
+  - '@nestjs/testing@12.7.1'
+  - '@swc/core-darwin-arm64@1.16.31'
+  - '@swc/core-darwin-x64@1.16.31'
+  - '@swc/core-linux-arm-gnueabihf@1.16.31'
+  - '@swc/core-linux-arm64-gnu@1.16.31'
+  - '@swc/core-linux-arm64-musl@1.16.31'
+  - '@swc/core-linux-ppc64-gnu@1.16.31'
+  - '@swc/core-linux-s390x-gnu@1.16.31'
+  - '@swc/core-linux-x64-gnu@1.16.31'
+  - '@swc/core-linux-x64-musl@1.16.31'
+  - '@swc/core-win32-arm64-msvc@1.16.31'
+  - '@swc/core-win32-ia32-msvc@1.16.31'
+  - '@swc/core-win32-x64-msvc@1.16.31'
+  - '@swc/core@1.16.31'
+  - vite@8.4.4

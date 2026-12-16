@@ -24,6 +24,8 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
+    // Let jsdom provide browser storage in the test workers.
+    execArgv: ['--no-experimental-webstorage'],
     setupFiles: ['src/test/setup.ts'],
   },
 });
