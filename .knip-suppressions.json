@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "suppressions": {
+    "apps/api/nest-cli.json": {
+      "unlisted": {
+        "@nestjs/schematics": {}
+      }
+    },
+    "apps/mobile/app.json": {
+      "unlisted": {
+        "expo-system-ui": {}
+      }
+    },
+    "apps/mobile/package.json": {
+      "binaries": {
+        "expo-doctor": {}
+      }
+    },
+    "apps/mobile/src/components/WritingStats.tsx": {
+      "types": {
+        "LastRevision": {}
+      }
+    },
+    "apps/mobile/src/lib/deviceLocalBuffer.ts": {
+      "exports": {
+        "expoSqlDatabase": {}
+      }
+    },
+    "apps/mobile/src/lib/drafts.ts": {
+      "exports": {
+        "toSaveResult": {}
+      },
+      "types": {
+        "ConfirmAction": {},
+        "KeptText": {},
+        "RestoreOutcome": {}
+      }
+    },
+    "apps/mobile/src/lib/localBuffer.ts": {
+      "types": {
+        "BufferEntry": {},
+        "BufferFailure": {},
+        "BufferPage": {},
+        "CloseResult": {},
+        "DeleteResult": {},
+        "GetResult": {},
+        "ListResult": {},
+        "PutResult": {},
+        "UnreadableRow": {}
+      }
+    },
+    "apps/mobile/src/lib/localCopy.ts": {
+      "types": {
+        "KeptRow": {}
+      }
+    },
+    "apps/mobile/src/lib/mergeScreen.ts": {
+      "types": {
+        "Choice": {}
+      }
+    },
+    "apps/mobile/src/lib/versionName.ts": {
+      "types": {
+        "VersionNameState": {}
+      }
+    },
+    "apps/web/src/autosave/localBuffer.ts": {
+      "types": {
+        "BufferBase": {},
+        "BufferFailure": {},
+        "DeleteCondition": {},
+        "DeleteResult": {},
+        "GetResult": {},
+        "ListResult": {},
+        "PutResult": {}
+      }
+    },
+    "apps/web/src/components/QueuedVersions.tsx": {
+      "exports": {
+        "confirmDiscardVersion": {},
+        "tabOnlyText": {}
+      }
+    },
+    "apps/web/src/components/TextRecovery.tsx": {
+      "exports": {
+        "recoverableTexts": {}
+      }
+    },
+    "apps/web/src/components/WritingStats.tsx": {
+      "types": {
+        "LastRevision": {}
+      }
+    },
+    "apps/web/src/useTodayBaseline.ts": {
+      "exports": {
+        "useStartOfToday": {}
+      }
+    },
+    "packages/merge/hermes/lockfile.mjs": {
+      "exports": {
+        "mobileHermesVersion": {}
+      }
+    }
+  }
+}
